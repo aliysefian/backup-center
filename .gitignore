@@ -1,0 +1,17 @@
+.env
+secrets/*
+!secrets/.gitkeep
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+bc-data/
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

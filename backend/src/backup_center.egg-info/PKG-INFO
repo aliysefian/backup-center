@@ -1,0 +1,22 @@
+Metadata-Version: 2.4
+Name: backup-center
+Version: 1.0.0
+Summary: Backup & disaster recovery platform for remote PostgreSQL + file data
+Requires-Python: >=3.12
+Requires-Dist: fastapi==0.165.0
+Requires-Dist: uvicorn[standard]==0.54.0
+Requires-Dist: pydantic==2.14.4
+Requires-Dist: pydantic-settings==2.16.3
+Requires-Dist: SQLAlchemy==2.1.9
+Requires-Dist: alembic==1.20.1
+Requires-Dist: argon2-cffi==25.1.0
+Requires-Dist: typer==0.29.3
+Requires-Dist: PyYAML==6.0.4
+Requires-Dist: httpx==0.29.0
+Requires-Dist: psycopg[binary]==3.3.9
+Requires-Dist: python-multipart==0.0.34
+Provides-Extra: dev
+Requires-Dist: pytest==9.2.0; extra == "dev"
+Requires-Dist: ruff==0.17.6; extra == "dev"
+Requires-Dist: mypy==2.4.1; extra == "dev"
+Requires-Dist: types-PyYAML==6.0.12.20261122; extra == "dev"

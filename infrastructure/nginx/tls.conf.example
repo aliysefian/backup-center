@@ -1,0 +1,8 @@
+# TLS: either terminate TLS in a reverse proxy in front of the frontend container (recommended), or
+# mount a certificate and replace the `listen 8080;` line in nginx.conf with:
+#   listen 8443 ssl;
+#   ssl_certificate     /etc/nginx/tls/fullchain.pem;
+#   ssl_certificate_key /etc/nginx/tls/privkey.pem;
+#   ssl_protocols TLSv1.2 TLSv1.3;
+# and publish 8443 instead of 8080. Set COOKIE_SECURE=true in .env when serving over HTTPS.
+add_header Strict-Transport-Security "max-age=31536000" always;

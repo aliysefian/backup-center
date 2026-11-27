@@ -1,0 +1,454 @@
+export type Role = "viewer" | "operator" | "admin";
+
+export interface User {
+  id: string;
+  username: string;
+  role: Role;
+  active: boolean;
+  must_change_password: boolean;
+  last_login_at: string | null;
+}
+export interface Me {
+  user: User;
+  csrf_token: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export type VerifyStatus = "passed" | "failed" | "pending" | "not_tested" | "not_applicable" | "warning";
+
+export const ACTIVE_STATES = [
+  "QUEUED",
+  "PREFLIGHT",
+  "SOURCE_PREPARATION",
+  "DATABASE_BACKUP",
+  "FILE_TRANSFER",
+  "CHECKSUM_VERIFICATION",
+  "ARCHIVE_VERIFICATION",
+  "RESTORE_TEST",
+  "REPOSITORY_COMMIT",
+  "RETRYING",
+] as const;
+export const PIPELINE = ACTIVE_STATES.slice(0, 9);
+export const TERMINAL_STATES = ["COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "CANCELLED", "QUARANTINED"] as const;
+export const ALL_STATES = [...ACTIVE_STATES, ...TERMINAL_STATES, "INTERRUPTED"] as const;
+export type JobState = (typeof ALL_STATES)[number];
+
+export interface ApiErrorPayload {
+  code: string;
+  message: string;
+  correlation_id: string | null;
+  details?: unknown;
+}
+
+export interface Resource {
+  kind: string;
+  name: string;
+  required: boolean;
+  status: string;
+  bytes_done: number;
+  bytes_total: number | null;
+  files_total: number | null;
+  transfer: VerifyStatus;
+  sha256: VerifyStatus;
+  archive: VerifyStatus;
+  restore: VerifyStatus;
+  application: VerifyStatus;
+  details: Record<string, unknown>;
+}
+
+export interface Job {
+  id: string;
+  kind: string;
+  source_id: string;
+  trigger: string;
+  state: JobState;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  attempt: number;
+  retry_count: number;
+  bytes_done: number;
+  bytes_total: number | null;
+  speed_bps: number | null;
+  size_bytes: number | null;
+  integrity_status: VerifyStatus;
+  restore_status: VerifyStatus;
+  snapshot_id: string | null;
+  error: Record<string, unknown> | null;
+  warnings: string[];
+  cancel_requested: boolean;
+  requested_by: string | null;
+}
+
+export interface JobDetail extends Job {
+  config_revision: number;
+  params: Record<string, unknown>;
+  stage_durations: Record<string, number>;
+  result: { checks?: ConnectionCheck[]; ok?: boolean; [k: string]: unknown } | null;
+  report_path: string | null;
+  available_at: string;
+  resources: Resource[];
+  transitions: { from: string | null; to: string; at: string; note: string | null }[];
+  elapsed_seconds: number | null;
+  eta_seconds: number | null;
+}
+
+export interface ConnectionCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+  severity: string;
+}
+
+export interface Snapshot {
+  id: string;
+  source_id: string;
+  job_id: string;
+  created_at: string;
+  storage_mode: string;
+  restic_snapshot_id: string | null;
+  verified_path: string;
+  logical_size: number;
+  file_count: number;
+  pinned: boolean;
+  status: string;
+  consistency_mode: string;
+  verification: Record<string, unknown> & {
+    transfer_complete?: boolean;
+    checksum_passed?: boolean;
+    archive_valid?: boolean;
+    restore_test_passed?: boolean;
+    restore_test_status?: VerifyStatus;
+  };
+}
+
+/* ------------------------------------------------------------------ source config */
+export interface DatabaseConfig {
+  name: string;
+  enabled: boolean;
+  required: boolean;
+  required_schemas: string[];
+  required_tables: string[];
+  required_extensions: string[];
+  min_row_counts: Record<string, number>;
+  queries: unknown[];
+  media_references: unknown[];
+}
+export interface PostgresConfig {
+  mode: "host" | "docker" | "tunnel";
+  host: string;
+  port: number;
+  username: string;
+  password_file?: string | null;
+  format?: "custom";
+  compression: number;
+  backup_globals: boolean;
+  globals_role_passwords: boolean;
+  docker_container: string | null;
+  sequential: boolean;
+  nice: number;
+  databases: DatabaseConfig[];
+}
+export interface DirectoryConfig {
+  name: string;
+  remote_path: string;
+  required: boolean;
+  incremental: boolean;
+  excludes: string[];
+  symlinks: "skip" | "preserve_safe" | "copy_safe";
+  bandwidth_limit_kbps: number | null;
+  timeout_seconds: number;
+  verify_archives: boolean;
+}
+export interface ScheduleConfig {
+  enabled: boolean;
+  time: string;
+  timezone: string;
+  misfire_policy: "run_once" | "skip";
+}
+export interface VerificationConfig {
+  checksum: "sha256";
+  verify_file_count: boolean;
+  verify_file_size: boolean;
+  verify_archives: boolean;
+  database_restore_test: boolean;
+  max_unstable_retries: number;
+  fail_on_unstable: boolean;
+}
+export interface RetentionConfig {
+  daily: number;
+  weekly: number;
+  monthly: number;
+  yearly: number;
+}
+export interface ConsistencyConfig {
+  mode: "best_effort" | "write_freeze" | "filesystem_snapshot";
+  freeze_command: string[];
+  unfreeze_command: string[];
+  snapshot_command: string[];
+  snapshot_release_command: string[];
+}
+export interface SourceConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  ssh: {
+    host: string;
+    port: number;
+    username: string;
+    private_key_path?: string;
+    known_hosts_path?: string;
+    strict_host_key_checking: boolean;
+    connect_timeout: number;
+    remote_tmp_dir: string;
+  };
+  postgresql: PostgresConfig | null;
+  directories: DirectoryConfig[];
+  schedule: ScheduleConfig;
+  verification: VerificationConfig;
+  retention: RetentionConfig;
+  consistency: ConsistencyConfig;
+}
+
+export interface Source {
+  id: string;
+  name: string;
+  enabled: boolean;
+  revision: number;
+  config: SourceConfig;
+  health: string;
+  health_detail: { checks?: ConnectionCheck[] } | null;
+  health_checked_at: string | null;
+  next_run_at: string | null;
+  last_verified_at: string | null;
+  secrets: { private_key_present?: boolean; known_hosts_present?: boolean; postgres_password_present?: boolean };
+}
+
+export interface SourceIn {
+  config: Record<string, unknown>;
+  private_key?: string | null;
+  known_hosts?: string | null;
+  postgres_password?: string | null;
+}
+
+export interface HostKey {
+  known_hosts_line: string;
+  fingerprint: string;
+  type: string;
+  bits?: number | null;
+}
+
+/* ------------------------------------------------------------------ dashboard */
+export type Protection = "protected" | "unproven" | "at_risk" | "unprotected";
+export interface DashboardSource {
+  id: string;
+  name: string;
+  protection: Protection;
+  last_verified_at: string | null;
+  last_verified_age_seconds: number | null;
+  last_snapshot_id: string | null;
+  restore_test_status: VerifyStatus;
+  next_run_at: string | null;
+  health: string;
+  failing: boolean;
+  last_failure: { job_id: string; at: string | null; error: Record<string, unknown> | null } | null;
+  resources: { databases: number; directories: number };
+}
+export interface Alert {
+  key: string;
+  title: string;
+  severity: string;
+  since: string | null;
+}
+export interface Dashboard {
+  sources: DashboardSource[];
+  active_jobs: Job[];
+  recent_failures: Job[];
+  storage: { total: number | null; free: number | null; used: number | null; ok: boolean };
+  storage_mode: string;
+  host_backup_root: string;
+  calendar: Record<string, Record<string, number>>;
+  alerts: Alert[];
+  heartbeats: { worker_age_seconds: number | null; scheduler_age_seconds: number | null };
+}
+
+/* ------------------------------------------------------------------ integrity */
+export interface MatrixRow {
+  kind: string;
+  name: string;
+  required: boolean;
+  transfer: VerifyStatus;
+  sha256: VerifyStatus;
+  archive: VerifyStatus;
+  restore: VerifyStatus;
+  application: VerifyStatus;
+  details: Record<string, unknown>;
+}
+export interface VerificationRecord {
+  id: string | number;
+  kind: string;
+  level: string | null;
+  status: VerifyStatus | string;
+  snapshot_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  details: Record<string, unknown> | null;
+}
+export interface IntegritySource {
+  source_id: string;
+  source_name: string;
+  job_id: string | null;
+  snapshot_id: string | null;
+  checked_at: string | null;
+  matrix: MatrixRow[];
+  verifications: VerificationRecord[];
+}
+export interface Integrity {
+  sources: IntegritySource[];
+  legend: string[];
+}
+
+/* ------------------------------------------------------------------ recovery */
+export interface RecoveryRequest {
+  id: string;
+  snapshot_id: string;
+  source_id: string;
+  resources: string[];
+  mode: string;
+  destination: string | null;
+  status: string;
+  requested_by: string | null;
+  created_at: string;
+  finished_at: string | null;
+  job_id: string | null;
+  report: Record<string, unknown> | null;
+}
+export interface RecoveryValidation {
+  ok: boolean;
+  issues: string[];
+  files: number;
+  bytes: number;
+  free_bytes: number;
+  destination: string;
+}
+
+/* ------------------------------------------------------------------ storage */
+export interface Storage {
+  mode: string;
+  host_backup_root: string;
+  container_paths: Record<string, string>;
+  mount_ok: boolean;
+  mount_error: string | null;
+  filesystem: { total: number; free: number; used: number } | null;
+  logical_backup_bytes: number;
+  repository_bytes: number | null;
+  verified_dir_bytes: number | null;
+  quarantine_bytes: number | null;
+  staging_bytes: number | null;
+  recovery_bytes: number | null;
+  deduplication: { ratio: number | null; logical_bytes: number; physical_bytes: number | null; note: string };
+  growth: { date: string; logical_bytes: number }[];
+  retention: Record<string, RetentionConfig>;
+  maintenance: Record<string, { last_check: string | null; last_check_level: string | null; last_check_status: string | null }>;
+  alerts: string[];
+  marker: string;
+}
+export interface RetentionPreview {
+  source_id: string;
+  policy: RetentionConfig;
+  blocked: boolean;
+  blocked_reason: string | null;
+  keep: { id: string; created_at: string; reasons: string[] }[];
+  remove: { id: string; created_at: string; logical_size: number }[];
+  reclaim_logical_bytes: number;
+  reclaim_physical_estimate_bytes: number | null;
+  note: string;
+}
+
+/* ------------------------------------------------------------------ misc */
+export interface ScheduleRow {
+  source_id: string;
+  name: string;
+  enabled: boolean;
+  schedule: ScheduleConfig;
+  next_run_at: string | null;
+  last_scheduled_at: string | null;
+}
+export interface NotificationPolicy {
+  events: Record<string, boolean>;
+  dedup_window_minutes: number;
+  providers: {
+    email: { enabled: boolean; host: string; port: number; starttls: boolean; username: string; password_file: string; from: string; to: string[] };
+    telegram: { enabled: boolean; bot_token_file: string; chat_id: string };
+    webhook: { enabled: boolean; url: string; secret_file: string };
+  };
+  events_catalog: Record<string, string>;
+}
+export interface NotificationAlert {
+  key: string;
+  title: string;
+  severity: string;
+  last_sent_at: string | null;
+  count: number;
+  active: boolean;
+}
+export interface Notifications {
+  policy: NotificationPolicy;
+  alerts: NotificationAlert[];
+}
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  actor: string;
+  action: string;
+  target: string | null;
+  ip: string | null;
+  detail: Record<string, unknown> | null;
+  correlation_id: string | null;
+}
+export interface AppSettings {
+  application: { timezone: string; default_schedule: string; demo_mode: boolean };
+  defaults: { retention?: Partial<RetentionConfig>; verification?: Record<string, unknown>; [k: string]: unknown };
+  runtime: { max_parallel_jobs: number; retry_attempts: number; restore_test_enabled: boolean; freshness_hours: number };
+  infrastructure: { key: string; value: string; requires_restart: boolean; note: string }[];
+  security: { session_hours: number; cookie_secure: boolean; login_max_attempts: number; allow_production_restore: boolean };
+}
+export interface FileEntry {
+  name: string;
+  type: "dir" | "file";
+  size: number;
+  files?: number;
+  sha256?: string | null;
+  path?: string;
+}
+export interface FileListing {
+  prefix: string;
+  items: FileEntry[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+export interface Manifest {
+  manifest: Record<string, unknown>;
+  signature_valid: boolean;
+}
+export interface Compare {
+  from: string;
+  to: string;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  counts: { added: number; removed: number; changed: number; unchanged: number };
+}
+export interface JobLog {
+  id: number;
+  ts: string;
+  level: string;
+  message: string;
+}

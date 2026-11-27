@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import json
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ...core.config import get_settings
+from ...core.db import get_session
+from ...models import AuditLog, Job, RecoveryRequest, Snapshot, SnapshotFile
+from ...schemas.api import ExportIn, JobOut, Page, SnapshotOut, VerifyIn
+from ...security import auth
+from ...services import jobs as jobsvc
+from ...services import snapshots as snapsvc
+from ..deps import paginate
+
+router = APIRouter(tags=["snapshots"])
+DB = Annotated[Session, Depends(get_session)]
+
+
+def _get(s: Session, snap_id: str) -> Snapshot:
+    snap = s.get(Snapshot, snap_id)
+    if not snap:
+        raise HTTPException(404, "snapshot not found")
+    return snap
+
+
+@router.get("/snapshots", response_model=Page[SnapshotOut])
+def list_snapshots(s: DB, p: auth.Viewer, source_id: str | None = None, include_expired: bool = False, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)) -> Page[SnapshotOut]:
+    q = select(Snapshot).order_by(Snapshot.created_at.desc())
+    if source_id:
+        q = q.where(Snapshot.source_id == source_id)
+    if not include_expired:
+        q = q.where(Snapshot.status != "expired")
+    rows, total = paginate(s, q, page, page_size)
+    return Page(items=[SnapshotOut.model_validate(r) for r in rows], total=total, page=page, page_size=page_size)
+
+
+@router.get("/snapshots/{snap_id}", response_model=SnapshotOut)
+def get_snapshot(snap_id: str, s: DB, p: auth.Viewer) -> Snapshot:
+    return _get(s, snap_id)
+
+
+@router.get("/snapshots/{snap_id}/manifest")
+def manifest(snap_id: str, s: DB, p: auth.Viewer) -> dict:
+    snap = _get(s, snap_id)
+    try:
+        data, sig_ok = snapsvc.load_manifest(get_settings(), snap)
+    except FileNotFoundError as e:
+        raise HTTPException(410, "manifest missing on storage") from e
+    data = {**data, "files": f"{len(data['files'])} files (see /files)"}
+    return {"manifest": data, "signature_valid": sig_ok}
+
+
+@router.get("/snapshots/{snap_id}/report")
+def report(snap_id: str, s: DB, p: auth.Viewer) -> dict:
+    snap = _get(s, snap_id)
+    f = snapsvc.snapshot_dir(get_settings(), snap) / "backup-report.json"
+    if not f.exists():
+        raise HTTPException(404, "report not found")
+    return json.loads(f.read_text())
+
+
+@router.get("/snapshots/{snap_id}/files")
+def browse(snap_id: str, s: DB, p: auth.Viewer, prefix: str = "", q: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(200, ge=1, le=1000)) -> dict:
+    """Directory-style browsing of the snapshot's recorded files (from the verified manifest index)."""
+    _get(s, snap_id)
+    prefix = prefix.strip("/")
+    if ".." in prefix.split("/") or "\x00" in prefix:
+        raise HTTPException(422, "invalid prefix")
+    like = (prefix + "/" if prefix else "")
+    stmt = select(SnapshotFile.path, SnapshotFile.size_bytes, SnapshotFile.sha256).where(SnapshotFile.snapshot_id == snap_id)
+    if like:
+        stmt = stmt.where(SnapshotFile.path.startswith(like, autoescape=True))
+    if q:
+        stmt = stmt.where(SnapshotFile.path.ilike(f"%{q}%", escape="\\"))
+    entries: dict[str, dict] = {}
+    for path, size, sha in s.execute(stmt.order_by(SnapshotFile.path)).yield_per(2000):
+        rest = path[len(like):]
+        name, sep, _ = rest.partition("/")
+        if sep:
+            e = entries.setdefault(name, {"name": name, "type": "dir", "size": 0, "files": 0})
+            e["size"] += size
+            e["files"] += 1
+        else:
+            entries[name] = {"name": name, "type": "file", "size": size, "sha256": sha, "path": path}
+    ordered = sorted(entries.values(), key=lambda e: (e["type"] != "dir", e["name"]))
+    total = len(ordered)
+    return {"prefix": prefix, "items": ordered[(page - 1) * page_size : page * page_size], "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/snapshots/{snap_id}/download")
+def download(snap_id: str, path: str, request: Request, s: DB, p: auth.Admin) -> StreamingResponse:
+    snap = _get(s, snap_id)
+    entry = snapsvc.file_entry(s, snap_id, path)  # only files recorded in the verified manifest can be downloaded
+    if entry is None:
+        raise HTTPException(404, "file not part of this snapshot")
+    try:
+        stream, size = snapsvc.open_file_stream(get_settings(), snap, entry.path)
+    except (FileNotFoundError, ValueError) as e:
+        raise HTTPException(410, "file unavailable on storage") from e
+    s.add(AuditLog(actor=p.name, action="snapshot.download", target=f"{snap_id}:{entry.path}", ip=auth.client_ip(request)))
+    s.commit()
+    name = entry.path.rsplit("/", 1)[-1].replace('"', "")
+    headers = {"Content-Disposition": f'attachment; filename="{name}"', "X-Content-Type-Options": "nosniff"}
+    if size is not None:
+        headers["Content-Length"] = str(size)
+    return StreamingResponse(stream, media_type="application/octet-stream", headers=headers)
+
+
+@router.post("/snapshots/{snap_id}/pin", response_model=SnapshotOut)
+def pin(snap_id: str, request: Request, s: DB, p: auth.Operator, pinned: bool = True) -> Snapshot:
+    snap = _get(s, snap_id)
+    snap.pinned = pinned
+    auth.audit(s, p.name, "snapshot.pin" if pinned else "snapshot.unpin", snap_id, ip=auth.client_ip(request))
+    return snap
+
+
+@router.post("/snapshots/{snap_id}/verify", response_model=JobOut, status_code=202)
+def verify(snap_id: str, body: VerifyIn, request: Request, s: DB, p: auth.Operator) -> Job:
+    snap = _get(s, snap_id)
+    try:
+        job = jobsvc.enqueue(s, snap.source_id, kind="restore_test" if body.restore_test else "verify", trigger="api", params={"snapshot_id": snap_id}, requested_by=p.name)
+    except jobsvc.ActiveJobExists as e:
+        raise HTTPException(409, f"a job is already active for this source ({e.job_id})") from e
+    auth.audit(s, p.name, "snapshot.verify", snap_id, {"restore_test": body.restore_test}, auth.client_ip(request))
+    return job
+
+
+@router.post("/snapshots/{snap_id}/export", response_model=JobOut, status_code=202)
+def export(snap_id: str, body: ExportIn, request: Request, s: DB, p: auth.Admin) -> Job:
+    snap = _get(s, snap_id)
+    for r in body.resources:
+        if ".." in r.split("/") or r.startswith("/") or "\x00" in r:
+            raise HTTPException(422, f"invalid resource path {r!r}")
+    req = RecoveryRequest(snapshot_id=snap_id, source_id=snap.source_id, resources=body.resources, mode="export", requested_by=p.name)
+    s.add(req)
+    s.flush()
+    try:
+        job = jobsvc.enqueue(s, snap.source_id, kind="export", trigger="api", params={"snapshot_id": snap_id, "resources": body.resources, "request_id": req.id}, requested_by=p.name)
+    except jobsvc.ActiveJobExists as e:
+        raise HTTPException(409, f"a job is already active for this source ({e.job_id})") from e
+    req.job_id = job.id
+    auth.audit(s, p.name, "snapshot.export", snap_id, {"resources": body.resources, "request": req.id}, auth.client_ip(request))
+    return job
+
+
+@router.get("/snapshots/{snap_id}/compare/{other_id}")
+def compare(snap_id: str, other_id: str, s: DB, p: auth.Viewer) -> dict:
+    _get(s, snap_id)
+    _get(s, other_id)
+
+    def load(i: str) -> dict[str, tuple[int, str | None]]:
+        return {r[0]: (r[1], r[2]) for r in s.execute(select(SnapshotFile.path, SnapshotFile.size_bytes, SnapshotFile.sha256).where(SnapshotFile.snapshot_id == i))}
+
+    a, b = load(snap_id), load(other_id)
+    added = sorted(set(b) - set(a))
+    removed = sorted(set(a) - set(b))
+    changed = sorted(k for k in set(a) & set(b) if a[k][1] != b[k][1])
+    return {"from": snap_id, "to": other_id, "added": added[:500], "removed": removed[:500], "changed": changed[:500],
+            "counts": {"added": len(added), "removed": len(removed), "changed": len(changed), "unchanged": len(set(a) & set(b)) - len(changed)}}  # fmt: skip

@@ -1,0 +1,411 @@
+"""Application settings (environment) and the validated source configuration schema (YAML / API)."""
+
+from __future__ import annotations
+
+import re
+from datetime import time
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+DB_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$")
+RES_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.@-]{0,63}$")
+HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.:-]{0,253}[A-Za-z0-9])?$")
+
+
+class Settings(BaseSettings):
+    """Process-level settings, supplied by environment variables (see .env.example)."""
+
+    model_config = SettingsConfigDict(env_prefix="BC_", extra="ignore")
+
+    # storage layout inside the containers (bind-mounted from BACKUP_ROOT on the host)
+    data_dir: Path = Path("/app/data")
+    staging_dir: Path = Path("/backups/staging")
+    verified_dir: Path = Path("/backups/verified")
+    quarantine_dir: Path = Path("/backups/quarantine")
+    repositories_dir: Path = Path("/backups/repositories")
+    recovery_dir: Path = Path("/backups/recovery")
+    exports_dir: Path = Path("/backups/exports")
+    logs_dir: Path = Path("/app/logs")
+    host_backup_root: str = "(unknown)"  # informational only: BACKUP_ROOT as seen on the host
+    require_storage_markers: bool = True  # refuse to run if the bind mounts are not the real storage
+
+    storage_mode: Literal["restic", "filesystem"] = "restic"
+    restic_password_file: Path = Path("/run/secrets/restic_password")
+    signing_key_file: Path = Path("/run/secrets/manifest_signing_key")
+    config_file: Path = Path("/app/config/backup.yaml")
+    secrets_dir: Path = Path("/run/secrets")
+
+    timezone: str = "Asia/Tehran"
+    backup_schedule: str = "03:00"
+    retention_daily: int = 14
+    retention_weekly: int = 8
+    retention_monthly: int = 12
+    retention_yearly: int = 2
+    failed_staging_days: int = 7
+    max_parallel_jobs: int = 1
+    retry_attempts: int = 3
+    retry_base_seconds: int = 60
+    restore_test_enabled: bool = True
+    min_free_bytes: int = 5 * 1024**3
+    min_free_percent: float = 5.0
+    lease_seconds: int = 90
+    heartbeat_seconds: int = 15
+    freshness_hours: int = 30
+    misfire_grace_seconds: int = 6 * 3600
+
+    # restore-test database (isolated Compose service)
+    restore_db_host: str = "restore-db"
+    restore_db_port: int = 5432
+    restore_db_user: str = "restore_admin"
+    restore_db_password_file: Path = Path("/run/secrets/restore_db_password")
+    restore_timeout_seconds: int = 3600
+
+    # security
+    cookie_secure: bool = False
+    session_hours: int = 12
+    login_max_attempts: int = 5
+    login_window_seconds: int = 900
+    allow_production_restore: bool = False
+    cors_origins: str = ""
+    demo_mode: bool = False
+    metrics_token_file: Path | None = None
+    pg_bin_root: Path = Path("/usr/lib/postgresql")
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "metadata.db"
+
+    @property
+    def db_url(self) -> str:
+        return f"sqlite:///{self.db_path}"
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        ZoneInfo(v)
+        return v
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+def reset_settings_cache() -> None:
+    get_settings.cache_clear()
+
+
+# --------------------------------------------------------------------------- source configuration
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+def _abs_path(v: str, what: str) -> str:
+    if not v.startswith("/") or "\x00" in v or "\n" in v:
+        raise ValueError(f"{what} must be an absolute path")
+    if ".." in v.split("/"):
+        raise ValueError(f"{what} must not contain '..'")
+    return v
+
+
+class SSHConfig(Strict):
+    host: str
+    port: int = Field(default=22, ge=1, le=65535)
+    username: str
+    private_key_path: str
+    known_hosts_path: str
+    strict_host_key_checking: bool = True
+    connect_timeout: int = Field(default=30, ge=1, le=600)
+    remote_tmp_dir: str = "/var/tmp"  # noqa: S108  # unique per-job staging dirs are created below this
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        if not HOST_RE.match(v) or v.startswith("-"):
+            raise ValueError("invalid host")
+        return v
+
+    @field_validator("username")
+    @classmethod
+    def _user(cls, v: str) -> str:
+        if not USER_RE.match(v):
+            raise ValueError("invalid ssh username")
+        return v
+
+    @field_validator("remote_tmp_dir")
+    @classmethod
+    def _tmp(cls, v: str) -> str:
+        return _abs_path(v, "remote_tmp_dir").rstrip("/") or "/"
+
+    @model_validator(mode="after")
+    def _strict(self) -> SSHConfig:
+        if not self.strict_host_key_checking:
+            raise ValueError("strict_host_key_checking=false is not permitted")
+        return self
+
+
+class DatabaseConfig(Strict):
+    name: str
+    enabled: bool = True
+    required: bool = True
+    # application-level verification (Level 5)
+    required_schemas: list[str] = []
+    required_tables: list[str] = []
+    required_extensions: list[str] = []
+    min_row_counts: dict[str, int] = {}
+    queries: list[ValidationQuery] = []
+    media_references: list[MediaReference] = []
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not DB_NAME_RE.match(v):
+            raise ValueError("invalid database name")
+        return v
+
+
+class ValidationQuery(Strict):
+    name: str
+    sql: str
+    min_rows: int | None = None  # number of result rows required
+    equals: str | None = None  # first column of first row, compared as text
+
+    @field_validator("sql")
+    @classmethod
+    def _readonly(cls, v: str) -> str:
+        s = v.strip().rstrip(";").strip()
+        if ";" in s or not re.match(r"(?is)^(select|with)\b", s):
+            raise ValueError("validation queries must be a single SELECT/WITH statement")
+        return s
+
+
+class MediaReference(Strict):
+    """Check that file paths referenced from the database exist in a synced directory."""
+
+    name: str
+    query: str  # must return one text column of relative paths
+    directory: str  # name of a configured directory resource
+    strip_prefix: str = ""
+    max_missing_ratio: float = Field(0.0, ge=0, le=1)
+    sample_limit: int = Field(default=10000, ge=1, le=1_000_000)
+
+    @field_validator("query")
+    @classmethod
+    def _q(cls, v: str) -> str:
+        return ValidationQuery(name="x", sql=v).sql
+
+
+DatabaseConfig.model_rebuild()
+
+
+class PostgresConfig(Strict):
+    mode: Literal["host", "docker", "tunnel"] = "host"
+    host: str = "localhost"
+    port: int = Field(default=5432, ge=1, le=65535)
+    username: str
+    password_file: str | None = None  # local file (secret) on the backup server; sent over SSH stdin
+    format: Literal["custom"] = "custom"
+    compression: int = Field(default=6, ge=0, le=9)
+    backup_globals: bool = True
+    globals_role_passwords: bool = False  # True needs a superuser; default keeps role hashes out of backups
+    docker_container: str | None = None  # mode=docker: container name (docker exec on the remote)
+    nice: int = Field(default=10, ge=0, le=19)
+    databases: list[DatabaseConfig]
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        if not HOST_RE.match(v) or v.startswith("-"):
+            raise ValueError("invalid host")
+        return v
+
+    @field_validator("username")
+    @classmethod
+    def _user(cls, v: str) -> str:
+        if not USER_RE.match(v):
+            raise ValueError("invalid postgres username")
+        return v
+
+    @field_validator("docker_container")
+    @classmethod
+    def _c(cls, v: str | None) -> str | None:
+        if v is not None and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", v):
+            raise ValueError("invalid container name")
+        return v
+
+    @model_validator(mode="after")
+    def _chk(self) -> PostgresConfig:
+        if self.mode == "docker" and not self.docker_container:
+            raise ValueError("docker_container is required for mode=docker")
+        names = [d.name for d in self.databases]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate database names")
+        return self
+
+
+class DirectoryConfig(Strict):
+    name: str
+    remote_path: str
+    required: bool = True
+    incremental: bool = True
+    excludes: list[str] = []
+    symlinks: Literal["skip", "preserve_safe"] = "skip"  # preserve_safe: keep links that stay inside the tree, drop the rest
+    bandwidth_limit_kbps: int | None = Field(default=None, ge=1)
+    timeout_seconds: int = Field(default=600, ge=10)
+    verify_archives: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not RES_NAME_RE.match(v) or v in {"databases"}:
+            raise ValueError("invalid or reserved directory resource name")
+        return v
+
+    @field_validator("remote_path")
+    @classmethod
+    def _p(cls, v: str) -> str:
+        v = _abs_path(v, "remote_path")
+        if v.rstrip("/") == "":
+            raise ValueError("refusing to back up the filesystem root")
+        return v.rstrip("/") + "/"
+
+    @field_validator("excludes")
+    @classmethod
+    def _ex(cls, v: list[str]) -> list[str]:
+        for p in v:
+            if p.startswith("-") or "\n" in p or "\x00" in p:
+                raise ValueError("invalid exclude pattern")
+        return v
+
+
+class ScheduleConfig(Strict):
+    enabled: bool = True
+    time: str = Field(default_factory=lambda: get_settings().backup_schedule)  # BACKUP_SCHEDULE
+    timezone: str = Field(default_factory=lambda: get_settings().timezone)  # APP_TIMEZONE
+    misfire_policy: Literal["run_once", "skip"] = "run_once"
+
+    @field_validator("time")
+    @classmethod
+    def _t(cls, v: str) -> str:
+        time.fromisoformat(v)
+        return v
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v: str) -> str:
+        ZoneInfo(v)
+        return v
+
+
+class VerificationConfig(Strict):
+    checksum: Literal["sha256"] = "sha256"
+    verify_file_count: bool = True
+    verify_file_size: bool = True
+    verify_archives: bool = True
+    database_restore_test: bool = True  # also gated globally by RESTORE_TEST_ENABLED
+    max_unstable_retries: int = Field(default=2, ge=0, le=10)
+    fail_on_unstable: bool = False  # best_effort: unstable files -> COMPLETED_WITH_WARNINGS unless true
+
+
+class RetentionConfig(Strict):
+    daily: int = Field(default_factory=lambda: get_settings().retention_daily, ge=0)  # BACKUP_RETENTION_*
+    weekly: int = Field(default_factory=lambda: get_settings().retention_weekly, ge=0)
+    monthly: int = Field(default_factory=lambda: get_settings().retention_monthly, ge=0)
+    yearly: int = Field(default_factory=lambda: get_settings().retention_yearly, ge=0)
+
+
+class ConsistencyConfig(Strict):
+    mode: Literal["best_effort", "write_freeze", "filesystem_snapshot"] = "best_effort"
+    # argv lists executed on the production host. Administrator-controlled; never set via unauthenticated paths.
+    freeze_command: list[str] = []
+    unfreeze_command: list[str] = []
+    snapshot_command: list[str] = []
+    snapshot_release_command: list[str] = []
+
+    @model_validator(mode="after")
+    def _chk(self) -> ConsistencyConfig:
+        for cmd in (self.freeze_command, self.unfreeze_command, self.snapshot_command, self.snapshot_release_command):
+            if cmd and not cmd[0].startswith("/"):
+                raise ValueError("hook commands must use an absolute executable path")
+        if self.mode == "write_freeze" and not (self.freeze_command and self.unfreeze_command):
+            raise ValueError("write_freeze requires freeze_command and unfreeze_command")
+        if self.mode == "filesystem_snapshot" and not self.snapshot_command:
+            raise ValueError("filesystem_snapshot requires snapshot_command")
+        return self
+
+
+class SourceConfig(Strict):
+    id: str
+    name: str
+    enabled: bool = True
+    ssh: SSHConfig
+    postgresql: PostgresConfig | None = None
+    directories: list[DirectoryConfig] = []
+    schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    consistency: ConsistencyConfig = Field(default_factory=ConsistencyConfig)
+
+    @field_validator("id")
+    @classmethod
+    def _id(cls, v: str) -> str:
+        if not ID_RE.match(v):
+            raise ValueError("id must match [a-z0-9][a-z0-9_-]*")
+        return v
+
+    @model_validator(mode="after")
+    def _chk(self) -> SourceConfig:
+        names = [d.name for d in self.directories]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate directory names")
+        if self.postgresql is None and not self.directories:
+            raise ValueError("a source needs at least one database or directory")
+        if self.postgresql:
+            for db in self.postgresql.databases:
+                for ref in db.media_references:
+                    if ref.directory not in names:
+                        raise ValueError(f"media reference '{ref.name}' points at unknown directory '{ref.directory}'")
+        return self
+
+    def enabled_databases(self) -> list[DatabaseConfig]:
+        return [d for d in (self.postgresql.databases if self.postgresql else []) if d.enabled]
+
+    @classmethod
+    def from_stored(cls, raw: dict) -> SourceConfig:
+        """Validate configuration read from the metadata DB (upgrades legacy fields first)."""
+        return cls.model_validate(normalize_legacy(raw))
+
+
+def normalize_legacy(raw: dict) -> dict:
+    """Upgrade stored/imported configuration written by earlier versions (fields that were removed or renamed).
+    Stored JSON in the metadata DB is validated on every job start, so removing a field must never break it."""
+    raw = dict(raw)
+    pg = raw.get("postgresql")
+    if isinstance(pg, dict):
+        raw["postgresql"] = {k: v for k, v in pg.items() if k != "sequential"}  # removed: dumps are always sequential
+    dirs = raw.get("directories")
+    if isinstance(dirs, list):
+        raw["directories"] = [{**d, "symlinks": "skip"} if isinstance(d, dict) and d.get("symlinks") == "copy_safe" else d for d in dirs]  # removed: unsafe semantics
+    return raw
+
+
+class FileConfig(Strict):
+    version: Literal[1] = 1
+    sources: list[Annotated[SourceConfig, Field()]]
+
+
+def load_config_file(path: Path) -> FileConfig:
+    data = yaml.safe_load(path.read_text())
+    if isinstance(data, dict) and isinstance(data.get("sources"), list):
+        data["sources"] = [normalize_legacy(x) if isinstance(x, dict) else x for x in data["sources"]]
+    return FileConfig.model_validate(data)

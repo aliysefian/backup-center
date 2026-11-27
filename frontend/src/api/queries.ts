@@ -1,0 +1,115 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
+import { api } from "./client";
+import type {
+  AppSettings, AuditEntry, Compare, Dashboard, FileListing, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
+  RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
+} from "./types";
+import { ACTIVE_STATES } from "./types";
+
+type Q = Record<string, string | number | boolean | null | undefined>;
+
+export const qk = {
+  dashboard: ["dashboard"] as const,
+  sources: ["sources"] as const,
+  source: (id: string) => ["sources", id] as const,
+  jobs: (f: Q) => ["jobs", f] as const,
+  job: (id: string) => ["job", id] as const,
+  snapshots: (f: Q) => ["snapshots", f] as const,
+  snapshot: (id: string) => ["snapshot", id] as const,
+  integrity: ["integrity"] as const,
+  recovery: ["recovery"] as const,
+  storage: ["storage"] as const,
+  schedules: ["schedules"] as const,
+  settings: ["settings"] as const,
+  notifications: ["notifications"] as const,
+  users: ["users"] as const,
+  audit: (f: Q) => ["audit", f] as const,
+};
+
+export const isActiveState = (s: string) => (ACTIVE_STATES as readonly string[]).includes(s);
+
+export const useDashboard = () => useQuery({ queryKey: qk.dashboard, queryFn: () => api.get<Dashboard>("/dashboard"), refetchInterval: 15000 });
+export const useSources = () => useQuery({ queryKey: qk.sources, queryFn: () => api.get<Source[]>("/sources") });
+export const useSource = (id: string | undefined) => useQuery({ queryKey: qk.source(id ?? ""), queryFn: () => api.get<Source>(`/sources/${id}`), enabled: !!id });
+export const useJobs = (f: Q) =>
+  useQuery({ queryKey: qk.jobs(f), queryFn: () => api.get<Page<Job>>("/jobs", f), placeholderData: keepPreviousData, refetchInterval: 10000 });
+export const useJob = (id: string | undefined, opts?: Partial<UseQueryOptions<JobDetail>>) =>
+  useQuery({
+    queryKey: qk.job(id ?? ""),
+    queryFn: () => api.get<JobDetail>(`/jobs/${id}`),
+    enabled: !!id,
+    refetchInterval: (q) => (q.state.data && !isActiveState(q.state.data.state) && q.state.data.state !== "INTERRUPTED" ? false : 3000),
+    ...opts,
+  });
+export const useSnapshots = (f: Q) => useQuery({ queryKey: qk.snapshots(f), queryFn: () => api.get<Page<Snapshot>>("/snapshots", f), placeholderData: keepPreviousData });
+export const useSnapshot = (id: string | undefined) => useQuery({ queryKey: qk.snapshot(id ?? ""), queryFn: () => api.get<Snapshot>(`/snapshots/${id}`), enabled: !!id });
+export const useSnapshotManifest = (id: string | undefined, enabled = true) =>
+  useQuery({ queryKey: ["snapshot", id, "manifest"], queryFn: () => api.get<Manifest>(`/snapshots/${id}/manifest`), enabled: !!id && enabled, retry: false });
+export const useSnapshotReport = (id: string | undefined, enabled = true) =>
+  useQuery({ queryKey: ["snapshot", id, "report"], queryFn: () => api.get<Record<string, unknown>>(`/snapshots/${id}/report`), enabled: !!id && enabled, retry: false });
+export const useSnapshotFiles = (id: string | undefined, prefix: string, q: string, page = 1, enabled = true) =>
+  useQuery({
+    queryKey: ["snapshot", id, "files", prefix, q, page],
+    queryFn: () => api.get<FileListing>(`/snapshots/${id}/files`, { prefix, q, page, page_size: 200 }),
+    enabled: !!id && enabled,
+    placeholderData: keepPreviousData,
+  });
+export const useCompare = (a: string | undefined, b: string | undefined) =>
+  useQuery({ queryKey: ["compare", a, b], queryFn: () => api.get<Compare>(`/snapshots/${a}/compare/${b}`), enabled: !!a && !!b && a !== b, retry: false });
+export const useIntegrity = () => useQuery({ queryKey: qk.integrity, queryFn: () => api.get<Integrity>("/integrity"), refetchInterval: 20000 });
+export const useRecovery = () => useQuery({ queryKey: qk.recovery, queryFn: () => api.get<Page<RecoveryRequest>>("/recovery", { page_size: 50 }) });
+export const useStorage = () => useQuery({ queryKey: qk.storage, queryFn: () => api.get<Storage>("/storage"), refetchInterval: 60000 });
+export const useRetentionPreview = (sourceId: string | undefined) =>
+  useQuery({ queryKey: ["retention-preview", sourceId], queryFn: () => api.get<RetentionPreview>("/storage/retention/preview", { source_id: sourceId }), enabled: !!sourceId, retry: false });
+export const useSchedules = () => useQuery({ queryKey: qk.schedules, queryFn: () => api.get<ScheduleRow[]>("/schedules") });
+export const useSettings = () => useQuery({ queryKey: qk.settings, queryFn: () => api.get<AppSettings>("/settings") });
+export const useNotifications = (enabled = true) => useQuery({ queryKey: qk.notifications, queryFn: () => api.get<Notifications>("/notifications"), enabled });
+export const useUsers = (enabled = true) => useQuery({ queryKey: qk.users, queryFn: () => api.get<User[]>("/users"), enabled });
+export const useAudit = (f: Q, enabled = true) =>
+  useQuery({
+    queryKey: qk.audit(f),
+    queryFn: () => api.get<{ items: AuditEntry[]; total: number; page: number; page_size: number }>("/audit", f),
+    placeholderData: keepPreviousData,
+    enabled,
+  });
+export const useJobLogsHistory = (id: string | undefined, level: string, q: string) =>
+  useQuery({
+    queryKey: ["job-logs", id, level, q],
+    queryFn: () => api.get<{ items: JobLog[]; has_more: boolean }>(`/jobs/${id}/logs`, { level, q, limit: 5000 }),
+    enabled: !!id,
+  });
+
+/* mutations */
+export function useInvalidatingMutation<TVars, TRes>(fn: (v: TVars) => Promise<TRes>, keys: (readonly unknown[])[]) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      for (const k of keys) void qc.invalidateQueries({ queryKey: k });
+    },
+  });
+}
+
+export const runBackup = (sourceId: string) => api.post<Job>(`/sources/${sourceId}/run`);
+export const testSource = (sourceId: string) => api.post<Job>(`/sources/${sourceId}/test`);
+export const discoverHostKey = (host: string, port: number) => api.post<{ host: string; port: number; keys: HostKey[] }>("/sources/discover-host-key", { host, port });
+export const createSource = (b: SourceIn) => api.post<Source>("/sources", b);
+export const updateSource = (id: string, b: SourceIn) => api.put<Source>(`/sources/${id}`, b);
+export const deleteSource = (id: string) => api.delete<void>(`/sources/${id}`);
+export const cancelJob = (id: string) => api.post<Job>(`/jobs/${id}/cancel`);
+export const retryJob = (id: string) => api.post<Job>(`/jobs/${id}/retry`);
+export const pinSnapshot = (id: string, pinned: boolean) => api.post<Snapshot>(`/snapshots/${id}/pin`, {}, { pinned });
+export const verifySnapshot = (id: string, restore_test: boolean) => api.post<Job>(`/snapshots/${id}/verify`, { restore_test });
+export const exportSnapshot = (id: string, resources: string[]) => api.post<Job>(`/snapshots/${id}/export`, { resources });
+export const repositoryCheck = (source_id: string, level: "metadata" | "sampled" | "full") => api.post<Job>("/integrity/repository-check", { source_id, level });
+export const validateRecovery = (b: { snapshot_id: string; resources: string[]; mode: string }) => api.post<RecoveryValidation>("/recovery/validate", b);
+export const startRecovery = (b: { snapshot_id: string; resources: string[]; mode: string }) => api.post<Job>("/recovery", b);
+export const applyRetention = (source_id: string | null, prune = true) =>
+  api.post<{ jobs: string[]; skipped_busy: string[] }>("/storage/retention/apply", { source_id, prune, confirm: true });
+export const putSchedule = (id: string, s: ScheduleConfig) => api.put<{ source_id: string; next_run_at: string | null }>(`/schedules/${id}`, s);
+export const putSettings = (defaults: Record<string, unknown>) => api.put<{ ok: boolean }>("/settings", { defaults });
+export const putNotifications = (b: Record<string, unknown>) => api.put<{ ok: boolean }>("/notifications", b);
+export const testNotification = () => api.post<{ dispatched: boolean }>("/notifications/test");
+export const createUser = (b: { username: string; password: string; role: string }) => api.post<User>("/users", b);
+export const patchUser = (id: string, b: { role?: string; active?: boolean; password?: string }) => api.patch<User>(`/users/${id}`, b);
+export const changePassword = (b: { current_password: string; new_password: string }) => api.post<void>("/auth/change-password", b);

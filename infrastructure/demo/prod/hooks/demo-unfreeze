@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "unfreeze $(date +%s)" >> /var/tmp/demo-hook.log

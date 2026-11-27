@@ -1,0 +1,269 @@
+import { z } from "zod";
+import type { Source, SourceIn } from "@/api/types";
+
+export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+export const DB_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$/;
+export const RES_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
+export const USER_RE = /^[A-Za-z_][A-Za-z0-9_.@-]{0,63}$/;
+export const HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.:-]{0,253}[A-Za-z0-9])?$/;
+export const CONTAINER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function listTimezones(): string[] {
+  const f = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
+  const base = f ? f("timeZone") : ["Asia/Tehran", "Europe/London", "America/New_York"];
+  return base.includes("UTC") ? base : ["UTC", ...base];
+}
+
+/** Returns an error message or null. Mirrors core/config.py _abs_path + DirectoryConfig._p */
+export function remotePathError(v: string): string | null {
+  if (!v.startsWith("/") || v.includes("\0") || v.includes("\n")) return "Must be an absolute path";
+  if (v.split("/").includes("..")) return "Must not contain '..'";
+  if (v.replace(/\/+$/, "") === "") return "Refusing to back up the filesystem root";
+  return null;
+}
+
+const int = (min: number, max?: number, label = "Value") => {
+  let s = z.number({ invalid_type_error: `${label} must be a number` }).int(`${label} must be a whole number`).min(min, `${label} must be at least ${min}`);
+  if (max !== undefined) s = s.max(max, `${label} must be at most ${max}`);
+  return s;
+};
+
+export const dbSchema = z.object({
+  name: z.string().trim().regex(DB_NAME_RE, "Invalid database name"),
+  enabled: z.boolean(),
+  required: z.boolean(),
+  required_tables: z.string(),
+  _extra: z.record(z.unknown()).optional(),
+});
+export const dirSchema = z.object({
+  name: z.string().trim().regex(RES_NAME_RE, "Use letters, digits, '_', '.', '-'").refine((v) => v !== "databases", "'databases' is reserved"),
+  remote_path: z.string().trim().superRefine((v, ctx) => {
+    const e = remotePathError(v);
+    if (e) ctx.addIssue({ code: "custom", message: e });
+  }),
+  required: z.boolean(),
+  incremental: z.boolean(),
+  excludes: z.string(),
+  symlinks: z.enum(["skip", "preserve_safe", "copy_safe"]),
+  bandwidth_limit_kbps: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1), "Empty or a positive whole number"),
+  _extra: z.record(z.unknown()).optional(),
+});
+
+const base = z.object({
+  id: z.string().trim().regex(ID_RE, "Lowercase letters, digits, '-' and '_' (max 63), starting with a letter or digit"),
+  name: z.string().trim().min(1, "Name is required").max(120),
+  ssh: z.object({
+    host: z.string().trim().refine((v) => HOST_RE.test(v) && !v.startsWith("-"), "Invalid host name or address"),
+    port: int(1, 65535, "Port"),
+    username: z.string().trim().regex(USER_RE, "Invalid SSH username"),
+    connect_timeout: int(1, 600, "Timeout"),
+    remote_tmp_dir: z.string().trim().refine((v) => remotePathError(v === "/" ? "/x" : v) === null, "Must be an absolute path without '..'"),
+  }),
+  private_key: z.string(),
+  known_hosts: z.string(),
+  postgres_password: z.string(),
+  pgEnabled: z.boolean(),
+  pg: z.object({
+    mode: z.enum(["host", "docker", "tunnel"]),
+    host: z.string().trim(),
+    port: int(1, 65535, "Port"),
+    username: z.string().trim(),
+    backup_globals: z.boolean(),
+    compression: int(0, 9, "Compression"),
+    docker_container: z.string().trim(),
+    databases: z.array(dbSchema),
+    _extra: z.record(z.unknown()).optional(),
+  }),
+  directories: z.array(dirSchema),
+  schedule: z.object({
+    enabled: z.boolean(),
+    time: z.string().trim().regex(TIME_RE, "Use HH:MM (24h)"),
+    timezone: z.string().trim().refine(isValidTimezone, "Unknown IANA timezone"),
+    misfire_policy: z.enum(["run_once", "skip"]),
+  }),
+  verification: z.object({
+    verify_file_count: z.boolean(),
+    verify_file_size: z.boolean(),
+    verify_archives: z.boolean(),
+    database_restore_test: z.boolean(),
+    max_unstable_retries: int(0, 10, "Retries"),
+    fail_on_unstable: z.boolean(),
+  }),
+  retention: z.object({ daily: int(0, undefined, "Daily"), weekly: int(0, undefined, "Weekly"), monthly: int(0, undefined, "Monthly"), yearly: int(0, undefined, "Yearly") }),
+  consistency: z.object({
+    mode: z.enum(["best_effort", "write_freeze", "filesystem_snapshot"]),
+    freeze_command: z.string(),
+    unfreeze_command: z.string(),
+    snapshot_command: z.string(),
+    snapshot_release_command: z.string(),
+  }),
+  saveDisabled: z.boolean(),
+});
+
+export type SourceFormValues = z.infer<typeof base>;
+
+const argv = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+const lines = argv;
+
+export function makeSourceSchema(editing: boolean) {
+  return base.superRefine((v, ctx) => {
+    const add = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+    if (!editing) {
+      if (!v.private_key.trim()) add(["private_key"], "A private key is required to connect");
+      if (!v.known_hosts.trim()) add(["known_hosts"], "Host key is required (strict host key checking is always on)");
+    }
+    const dbs = v.pgEnabled ? v.pg.databases : [];
+    if (v.pgEnabled) {
+      if (!HOST_RE.test(v.pg.host) || v.pg.host.startsWith("-")) add(["pg", "host"], "Invalid host");
+      if (!USER_RE.test(v.pg.username)) add(["pg", "username"], "Invalid PostgreSQL username");
+      if (v.pg.mode === "docker" && !v.pg.docker_container) add(["pg", "docker_container"], "Container name is required for docker mode");
+      if (v.pg.docker_container && !CONTAINER_RE.test(v.pg.docker_container)) add(["pg", "docker_container"], "Invalid container name");
+      const seen = new Set<string>();
+      v.pg.databases.forEach((d, i) => {
+        if (seen.has(d.name)) add(["pg", "databases", i, "name"], "Duplicate database name");
+        seen.add(d.name);
+      });
+    }
+    const seen = new Set<string>();
+    v.directories.forEach((d, i) => {
+      if (seen.has(d.name)) add(["directories", i, "name"], "Duplicate directory name");
+      seen.add(d.name);
+    });
+    if (dbs.length === 0 && v.directories.length === 0) add(["directories"], "A source needs at least one database or directory");
+    if (v.consistency.mode === "write_freeze" && !(argv(v.consistency.freeze_command).length && argv(v.consistency.unfreeze_command).length)) {
+      add(["consistency", "freeze_command"], "write_freeze requires freeze and unfreeze commands");
+    }
+    if (v.consistency.mode === "filesystem_snapshot" && !argv(v.consistency.snapshot_command).length) add(["consistency", "snapshot_command"], "filesystem_snapshot requires a snapshot command");
+    for (const k of ["freeze_command", "unfreeze_command", "snapshot_command", "snapshot_release_command"] as const) {
+      const a = argv(v.consistency[k]);
+      if (a.length && !a[0].startsWith("/")) add(["consistency", k], "The executable must be an absolute path");
+    }
+  });
+}
+export const sourceSchema = makeSourceSchema(false);
+
+export const defaultValues: SourceFormValues = {
+  id: "",
+  name: "",
+  ssh: { host: "", port: 22, username: "", connect_timeout: 30, remote_tmp_dir: "/var/tmp" },
+  private_key: "",
+  known_hosts: "",
+  postgres_password: "",
+  pgEnabled: false,
+  pg: { mode: "host", host: "localhost", port: 5432, username: "", backup_globals: true, compression: 6, docker_container: "", databases: [], _extra: {} },
+  directories: [],
+  schedule: { enabled: true, time: "03:00", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", misfire_policy: "run_once" },
+  verification: { verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false },
+  retention: { daily: 14, weekly: 8, monthly: 12, yearly: 2 },
+  consistency: { mode: "best_effort", freeze_command: "", unfreeze_command: "", snapshot_command: "", snapshot_release_command: "" },
+  saveDisabled: true,
+};
+
+export const newDatabase = () => ({ name: "", enabled: true, required: true, required_tables: "", _extra: {} as Record<string, unknown> });
+export const newDirectory = () => ({ name: "", remote_path: "", required: true, incremental: true, excludes: "", symlinks: "skip" as const, bandwidth_limit_kbps: "", _extra: {} as Record<string, unknown> });
+
+const omit = <T extends object>(o: T, keys: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k))) as Record<string, unknown>;
+
+/** Map a stored source into form values. Secrets are never populated; unknown stored fields are kept in _extra. */
+export function fromSource(s: Source): SourceFormValues {
+  const c = s.config;
+  const pg = c.postgresql;
+  return {
+    ...defaultValues,
+    id: c.id,
+    name: c.name,
+    ssh: { host: c.ssh.host, port: c.ssh.port, username: c.ssh.username, connect_timeout: c.ssh.connect_timeout, remote_tmp_dir: c.ssh.remote_tmp_dir },
+    pgEnabled: !!pg,
+    pg: pg
+      ? {
+          mode: pg.mode, host: pg.host, port: pg.port, username: pg.username, backup_globals: pg.backup_globals, compression: pg.compression, docker_container: pg.docker_container ?? "",
+          databases: pg.databases.map((d) => ({ name: d.name, enabled: d.enabled, required: d.required, required_tables: (d.required_tables ?? []).join("\n"), _extra: omit(d, ["name", "enabled", "required", "required_tables"]) })),
+          _extra: omit(pg, ["mode", "host", "port", "username", "backup_globals", "compression", "docker_container", "databases", "password_file"]),
+        }
+      : defaultValues.pg,
+    directories: c.directories.map((d) => ({
+      name: d.name, remote_path: d.remote_path, required: d.required, incremental: d.incremental, excludes: d.excludes.join("\n"), symlinks: d.symlinks,
+      bandwidth_limit_kbps: d.bandwidth_limit_kbps ? String(d.bandwidth_limit_kbps) : "", _extra: omit(d, ["name", "remote_path", "required", "incremental", "excludes", "symlinks", "bandwidth_limit_kbps"]),
+    })),
+    schedule: { ...c.schedule },
+    verification: {
+      verify_file_count: c.verification.verify_file_count, verify_file_size: c.verification.verify_file_size, verify_archives: c.verification.verify_archives,
+      database_restore_test: c.verification.database_restore_test, max_unstable_retries: c.verification.max_unstable_retries, fail_on_unstable: c.verification.fail_on_unstable,
+    },
+    retention: { ...c.retention },
+    consistency: {
+      mode: c.consistency.mode, freeze_command: c.consistency.freeze_command.join("\n"), unfreeze_command: c.consistency.unfreeze_command.join("\n"),
+      snapshot_command: c.consistency.snapshot_command.join("\n"), snapshot_release_command: c.consistency.snapshot_release_command.join("\n"),
+    },
+    saveDisabled: !s.enabled,
+  };
+}
+
+/** Keys that must never be sent in config for API-managed sources. */
+export const FORBIDDEN_CONFIG_KEYS = ["private_key_path", "known_hosts_path", "password_file"];
+
+/** Build the SourceIn request body. `enabled` is explicit so a source can be saved disabled until tested. */
+export function buildSourceIn(v: SourceFormValues, opts: { enabled: boolean }): SourceIn {
+  const dbs = v.pg.databases.map((d) => ({
+    ...(d._extra ?? {}), name: d.name.trim(), enabled: d.enabled, required: d.required, required_tables: lines(d.required_tables),
+  }));
+  const config: Record<string, unknown> = {
+    id: v.id.trim(),
+    name: v.name.trim(),
+    enabled: opts.enabled,
+    ssh: { host: v.ssh.host.trim(), port: v.ssh.port, username: v.ssh.username.trim(), strict_host_key_checking: true, connect_timeout: v.ssh.connect_timeout, remote_tmp_dir: v.ssh.remote_tmp_dir.trim() },
+    directories: v.directories.map((d) => ({
+      ...(d._extra ?? {}), name: d.name.trim(), remote_path: d.remote_path.trim(), required: d.required, incremental: d.incremental, excludes: lines(d.excludes), symlinks: d.symlinks,
+      bandwidth_limit_kbps: d.bandwidth_limit_kbps.trim() ? Number(d.bandwidth_limit_kbps) : null,
+    })),
+    schedule: { ...v.schedule, time: v.schedule.time.trim(), timezone: v.schedule.timezone.trim() },
+    verification: { checksum: "sha256", ...v.verification },
+    retention: { ...v.retention },
+    consistency: {
+      mode: v.consistency.mode, freeze_command: argv(v.consistency.freeze_command), unfreeze_command: argv(v.consistency.unfreeze_command),
+      snapshot_command: argv(v.consistency.snapshot_command), snapshot_release_command: argv(v.consistency.snapshot_release_command),
+    },
+  };
+  if (v.pgEnabled) {
+    config.postgresql = {
+      ...(v.pg._extra ?? {}), mode: v.pg.mode, host: v.pg.host.trim(), port: v.pg.port, username: v.pg.username.trim(), backup_globals: v.pg.backup_globals,
+      compression: v.pg.compression, docker_container: v.pg.mode === "docker" ? v.pg.docker_container.trim() : v.pg.docker_container.trim() || null, databases: dbs,
+    };
+  }
+  const body: SourceIn = { config };
+  if (v.private_key.trim()) body.private_key = v.private_key.endsWith("\n") ? v.private_key : `${v.private_key}\n`;
+  if (v.known_hosts.trim()) body.known_hosts = v.known_hosts.endsWith("\n") ? v.known_hosts : `${v.known_hosts}\n`;
+  if (v.pgEnabled && v.postgres_password) body.postgres_password = v.postgres_password;
+  return body;
+}
+
+export const STEPS = [
+  { key: "connection", label: "Server Connection", fields: ["id", "name", "ssh", "private_key", "known_hosts"] },
+  { key: "databases", label: "Databases", fields: ["pgEnabled", "pg", "postgres_password"] },
+  { key: "directories", label: "Remote Directories", fields: ["directories"] },
+  { key: "schedule", label: "Schedule", fields: ["schedule"] },
+  { key: "storage", label: "Storage & Verification", fields: ["verification", "retention", "consistency"] },
+  { key: "review", label: "Review & Test", fields: [] },
+] as const;
+
+/** Step index that owns a form field path (e.g. "pg.databases.0.name" -> 1). */
+export function stepOfField(path: string): number {
+  const root = path.split(".")[0];
+  const i = STEPS.findIndex((s) => (s.fields as readonly string[]).includes(root));
+  return i < 0 ? 0 : i;
+}
+
+/** Map backend validation locations (postgresql.*) to form field names. */
+export function backendPathToField(p: string): string {
+  return p.replace(/^postgresql(\.|$)/, "pg$1").replace(/\.private_key_path|\.known_hosts_path/, "");
+}

@@ -1,0 +1,45 @@
+from datetime import UTC, datetime, timedelta
+
+from backup_center.core.config import RetentionConfig
+from backup_center.storage.retention import SnapRef, plan_retention
+
+NOW = datetime(2026, 11, 27, 3, 0, tzinfo=UTC)
+
+
+def daily(n, **kw):
+    return [SnapRef(f"s{i}", NOW - timedelta(days=i), **kw) for i in range(n)]
+
+
+def test_gfs_counts():
+    snaps = daily(400)
+    plan = plan_retention(snaps, RetentionConfig(daily=14, weekly=8, monthly=12, yearly=2), "Asia/Tehran")
+    kept = set(plan.keep)
+    assert {f"s{i}" for i in range(14)} <= kept
+    assert 14 < len(kept) < 14 + 8 + 12 + 2 + 1
+    assert set(plan.remove).isdisjoint(kept)
+    assert len(plan.remove) + len(kept) == 400
+
+
+def test_last_known_good_never_removed_even_with_zero_policy():
+    plan = plan_retention(daily(5), RetentionConfig(daily=0, weekly=0, monthly=0, yearly=0), "UTC")
+    assert plan.keep == {"s0": ["last known-good"]}
+    assert len(plan.remove) == 4
+
+
+def test_pinned_and_protected_preserved():
+    snaps = daily(30)
+    snaps[25].pinned = True
+    plan = plan_retention(snaps, RetentionConfig(daily=3, weekly=0, monthly=0, yearly=0), "UTC", protect_ids={"s20"})
+    assert "s25" in plan.keep and "s20" in plan.keep
+    assert "s25" not in plan.remove and "s20" not in plan.remove
+
+
+def test_failed_snapshots_do_not_count_as_good():
+    snaps = daily(3)
+    snaps[0].good = False  # unverified: must not become the "last known-good"
+    plan = plan_retention(snaps, RetentionConfig(daily=1, weekly=0, monthly=0, yearly=0), "UTC")
+    assert "s1" in plan.keep
+
+
+def test_empty():
+    assert plan_retention([], RetentionConfig(), "UTC").remove == []

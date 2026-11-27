@@ -1,0 +1,42 @@
+# DEMO overlay (TEST ONLY): adds a simulated production server and the demo configuration.
+#   ./infrastructure/demo/setup-demo.sh
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+services:
+  demo-prod:
+    build: ./infrastructure/demo/prod
+    image: backup-center-demo-prod:local
+    restart: unless-stopped
+    networks: [egress]
+    volumes:
+      - ./secrets/demo/host_keys:/demo/host_keys:ro
+      - ./secrets/demo/keys:/demo/keys:ro
+    # the simulated server's data is intentionally ephemeral (re-seeded on rebuild)
+    tmpfs:
+      - /var/lib/postgresql/data:size=1g
+      - /var/www/application:size=512m
+      - /var/backups/application:size=256m
+      - /var/tmp:size=512m
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, SYS_CHROOT, KILL, AUDIT_WRITE, NET_BIND_SERVICE]
+
+  init:
+    environment:
+      BC_DEMO_MODE: "true"
+      BC_CONFIG_FILE: /app/demo-config/backup.yaml
+    volumes:
+      - ./config/backup.demo.yaml:/app/demo-config/backup.yaml:ro
+  api:
+    environment:
+      BC_DEMO_MODE: "true"
+  worker:
+    depends_on:
+      demo-prod: {condition: service_started}
+    environment:
+      BC_DEMO_MODE: "true"
+      BC_RETRY_BASE_SECONDS: "5"
+      BC_LEASE_SECONDS: "30"
+      BC_HEARTBEAT_SECONDS: "5"
+  scheduler:
+    environment:
+      BC_DEMO_MODE: "true"
+      BC_RETRY_BASE_SECONDS: "5"
+      BC_LEASE_SECONDS: "30"

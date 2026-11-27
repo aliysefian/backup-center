@@ -1,0 +1,2 @@
+[console_scripts]
+backup-center = backup_center.cli.main:app

@@ -1,0 +1,77 @@
+# Backup Center source configuration (version 1). Import with `backup-center config import`
+# or configure the same fields in the UI (Sources -> Add source). All names / paths below are examples.
+version: 1
+
+sources:
+  - id: production-01
+    name: Main Production Server
+    enabled: true
+
+    ssh:
+      host: production.example.com
+      port: 22
+      username: backup-reader
+      private_key_path: /run/secrets/sources/production_ssh_key   # file in ./secrets/sources/
+      known_hosts_path: /run/secrets/sources/known_hosts          # verified host key(s); see docs/SSH_SETUP.md
+      strict_host_key_checking: true                              # cannot be disabled
+      connect_timeout: 30
+      remote_tmp_dir: /var/tmp                                    # per-job staging dir bc-<job-id> is created (and removed) here
+
+    postgresql:
+      mode: host              # host | docker | tunnel
+      host: localhost         # as seen from the production host (mode=tunnel: reachable from it)
+      port: 5432
+      username: backup_user
+      password_file: /run/secrets/sources/postgres_password
+      format: custom
+      compression: 6
+      backup_globals: true    # pg_dumpall --globals-only (roles/tablespaces, without password hashes by default)
+      # docker_container: my-postgres     # mode=docker
+
+      databases:
+        - name: bookdb
+          enabled: true
+          required: true
+          # Optional application-level checks after the restore test:
+          # required_tables: [public.books]
+          # min_row_counts: {public.books: 1000}
+          # queries: [{name: orphan books, sql: "select count(*) from books where author_id is null", equals: "0"}]
+        - name: bookdb_new
+          enabled: true
+          required: true
+
+    directories:
+      - name: media
+        remote_path: /var/www/application/media/
+        required: true
+        incremental: true
+        # excludes: ["*.tmp", "cache/"]
+        # bandwidth_limit_kbps: 20000
+        # symlinks: skip        # skip | preserve_safe | copy_safe
+      - name: existing-backups
+        remote_path: /var/backups/application/
+        required: true
+        incremental: true
+
+    schedule:
+      enabled: true
+      time: "03:00"
+      timezone: Asia/Tehran
+      misfire_policy: run_once   # run_once | skip  (at most ONE catch-up job after downtime)
+
+    verification:
+      checksum: sha256
+      verify_file_count: true
+      verify_file_size: true
+      verify_archives: true
+      database_restore_test: true
+      max_unstable_retries: 2
+
+    retention:
+      daily: 14
+      weekly: 8
+      monthly: 12
+      yearly: 2
+
+    consistency:
+      mode: best_effort          # best_effort | write_freeze | filesystem_snapshot (hooks are admin-defined argv lists, see docs)
