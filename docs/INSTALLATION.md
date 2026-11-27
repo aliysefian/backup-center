@@ -31,7 +31,6 @@ Variables read by `docker-compose.yml` (all in `.env.example`):
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BACKUP_ROOT` | `/srv/backup-center` | Host directory holding all persistent data. Required; Compose refuses to start without it. Absolute path. |
-| `APP_BIND` | `127.0.0.1` | Host address the UI port is published on. Default: loopback only (use a reverse proxy, or SSH tunnel). Set `0.0.0.0` to expose it on the LAN. |
 | `APP_PORT` | `8080` | Published port of the web UI |
 | `APP_TIMEZONE` | `Asia/Tehran` | `BC_TIMEZONE`: timestamps in snapshot paths and retention day boundaries |
 | `BACKUP_SCHEDULE`, `BACKUP_RETENTION_*`, `APP_TIMEZONE` | `03:00`, 14/8/12/2, `Asia/Tehran` | Passed as `BC_BACKUP_SCHEDULE`, `BC_RETENTION_*`, `BC_TIMEZONE`. They are the defaults for any YAML or API source that omits `schedule.time`, `schedule.timezone` or `retention.*`; values written in a source always win. (The Settings "defaults" form is only stored as UI prefill and is not applied server-side.) |
@@ -108,7 +107,7 @@ docker compose logs init
 
 Start order: `init` (runs migrations, creates the admin, imports the YAML, checks storage; then exits 0), `restore-db` (must be healthy), then `api`, `worker`, `scheduler`, `frontend`. Logs are JSON on stdout (`docker compose logs api worker scheduler`).
 
-Open `http://127.0.0.1:8080/` on the host (the UI is published on `APP_BIND`, default loopback; for another machine set `APP_BIND=0.0.0.0` and firewall it, or put a reverse proxy in front). If `init` exits with `storage not ready`, markers are missing or the disk is not mounted: run `./infrastructure/scripts/init-storage.sh` (containers never create markers).
+Open `http://127.0.0.1:8080/` on the host (the UI is published on loopback only; for another machine use an SSH tunnel or a host reverse proxy). If `init` exits with `storage not ready`, markers are missing or the disk is not mounted: run `./infrastructure/scripts/init-storage.sh` (containers never create markers).
 
 ## 6. First administrator
 

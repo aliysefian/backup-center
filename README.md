@@ -30,7 +30,7 @@ cp .env.example .env && $EDITOR .env            # set BACKUP_ROOT (dedicated dis
 # back up secrets/restic_password and secrets/manifest_signing_key somewhere safe NOW
 cp config/backup.example.yaml config/backup.yaml && $EDITOR config/backup.yaml   # optional; or use the UI
 docker compose up -d --build                     # (make up)
-cat "$BACKUP_ROOT/data/initial_admin_password"   # log in at http://127.0.0.1:8080 (APP_BIND=127.0.0.1 by default), change the password
+cat "$BACKUP_ROOT/data/initial_admin_password"   # log in at http://127.0.0.1:8080, change the password
 docker compose exec worker backup-center run --source production-01
 ```
 
@@ -100,7 +100,7 @@ Limitations to know before relying on it:
 * Single-host deployment with SQLite: no high availability, no network filesystem for `data/`. The metadata database is not part of any snapshot; back it up separately. `admin rebuild-index` restores the snapshot index from disk, but job history, audit log, users and notification settings cannot be rebuilt.
 * There is no offsite replication and no immutability in the product; copy repositories offsite yourself ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md#7-offsite-copies)). The manifest signing key and restic password live on the same host as the data.
 * Databases are dumped sequentially and are not mutually consistent; directory copies are best-effort unless you provide a freeze/snapshot hook, which is trusted, not verified.
-* TLS and the reverse proxy are the operator's job; the UI is published on loopback by default (`APP_BIND`).
+* TLS and the reverse proxy are the operator's job; the UI is published on loopback only (127.0.0.1).
 * The api container can read UI-uploaded secrets (SSH keys, passwords) under `data/secrets` and holds the restic password and signing key; use file-based secrets in `secrets/sources/` (worker only) for stronger separation ([docs/SECURITY.md](docs/SECURITY.md#3-secret-handling)).
 * Email and Telegram notification providers are implemented but untested against real services; only the generic webhook is exercised (by the integration tests). Email supports STARTTLS, not implicit TLS.
 * Quarantined artifacts are never removed automatically: the scheduler's cleanup removes only expired staging job trees. Purge quarantine manually ([docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md#8-quarantine)).

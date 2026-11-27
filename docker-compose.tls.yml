@@ -5,7 +5,7 @@
 services:
   frontend:
     ports: !override
-      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8443}:8443"
+      - "127.0.0.1:${APP_PORT:-8443}:8443"
     volumes:
       - ./infrastructure/nginx/nginx-tls.conf:/etc/nginx/nginx.conf:ro
       - ./secrets/tls:/etc/nginx/tls:ro

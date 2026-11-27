@@ -83,7 +83,7 @@ Notes:
 
 ### Port binding
 
-The UI port is published on `APP_BIND:APP_PORT`; the default `APP_BIND=127.0.0.1` means loopback only, which is what you want behind a host reverse proxy. Set `APP_BIND=0.0.0.0` (or a specific interface address) only if clients connect directly, and then firewall it. Docker-published ports can bypass some host firewall setups (they are inserted into the `DOCKER` chain); verify from another machine with `curl` or `nmap`.
+The UI port is published on `127.0.0.1:APP_PORT` only (loopback, hard-coded in `docker-compose.yml`). For remote access use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 host`) or your own reverse proxy on the host.
 
 The bundled nginx sets `X-Forwarded-For` to the peer address it sees (it never appends client-supplied values). Behind another proxy, enable the `set_real_ip_from` / `real_ip_header` block in `nginx.conf` so the application's login rate limit sees the real client address.
 
