@@ -69,6 +69,10 @@ secrets/                 generated secrets and source credentials (not in BACKUP
 
 ## Documentation
 
+The documentation is also available as a searchable React site on GitHub Pages. The site source is in `site/`; pushes to `main` that change `docs/` or `site/` are deployed by `.github/workflows/pages.yml`.
+
+Run it locally with `cd site && npm ci && npm run dev`.
+
 | Document | Content |
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, state machine, queue and leases, storage and atomic publication, data model, design decisions |

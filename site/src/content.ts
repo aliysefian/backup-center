@@ -1,0 +1,49 @@
+import architecture from "../../docs/ARCHITECTURE.md?raw";
+import installation from "../../docs/INSTALLATION.md?raw";
+import production from "../../docs/PRODUCTION_SETUP.md?raw";
+import ssh from "../../docs/SSH_SETUP.md?raw";
+import postgresql from "../../docs/POSTGRESQL_SETUP.md?raw";
+import storage from "../../docs/STORAGE_CONFIGURATION.md?raw";
+import backup from "../../docs/BACKUP_CONFIGURATION.md?raw";
+import integrity from "../../docs/INTEGRITY_VERIFICATION.md?raw";
+import restore from "../../docs/RESTORE_GUIDE.md?raw";
+import recovery from "../../docs/DISASTER_RECOVERY.md?raw";
+import security from "../../docs/SECURITY.md?raw";
+import troubleshooting from "../../docs/TROUBLESHOOTING.md?raw";
+import operations from "../../docs/OPERATIONS_RUNBOOK.md?raw";
+
+export type DocGroup = "Start" | "Configure" | "Operate" | "Understand";
+
+export interface DocPage {
+  slug: string;
+  title: string;
+  summary: string;
+  group: DocGroup;
+  content: string;
+}
+
+export const docs: DocPage[] = [
+  { slug: "installation", title: "Installation", summary: "Deploy a production or demo stack from a clean Linux host.", group: "Start", content: installation },
+  { slug: "production-setup", title: "Production setup", summary: "TLS, reverse proxy, hardening, and go-live checks.", group: "Start", content: production },
+  { slug: "ssh-setup", title: "SSH setup", summary: "Create a least-privilege account and pin host keys.", group: "Configure", content: ssh },
+  { slug: "postgresql-setup", title: "PostgreSQL setup", summary: "Prepare backup roles and choose a database access mode.", group: "Configure", content: postgresql },
+  { slug: "storage-configuration", title: "Storage", summary: "Lay out, protect, and monitor backup storage.", group: "Configure", content: storage },
+  { slug: "backup-configuration", title: "Backup configuration", summary: "Reference for sources, schedules, verification, and retention.", group: "Configure", content: backup },
+  { slug: "operations-runbook", title: "Operations runbook", summary: "Daily checks, rotations, upgrades, and maintenance.", group: "Operate", content: operations },
+  { slug: "integrity-verification", title: "Integrity verification", summary: "Understand every verification level and result state.", group: "Operate", content: integrity },
+  { slug: "restore-guide", title: "Restore guide", summary: "Export snapshots, run restore tests, and recover data.", group: "Operate", content: restore },
+  { slug: "disaster-recovery", title: "Disaster recovery", summary: "Recover when Backup Center itself is unavailable.", group: "Operate", content: recovery },
+  { slug: "troubleshooting", title: "Troubleshooting", summary: "Diagnose common deployment and backup failures.", group: "Operate", content: troubleshooting },
+  { slug: "architecture", title: "Architecture", summary: "Components, durable jobs, storage, and design decisions.", group: "Understand", content: architecture },
+  { slug: "security", title: "Security", summary: "Threat model, secrets, access control, and network boundaries.", group: "Understand", content: security },
+];
+
+export const groups: DocGroup[] = ["Start", "Configure", "Operate", "Understand"];
+
+export function headingId(children: unknown): string {
+  return String(children)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .trim()
+    .replace(/\s+/g, "-");
+}
