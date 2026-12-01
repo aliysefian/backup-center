@@ -57,8 +57,11 @@ def store_secrets(st: Settings, source_id: str, cfg: dict[str, Any], *, private_
         write_secret(d / "ssh_key", private_key if private_key.endswith("\n") else private_key + "\n")
         cfg["ssh"]["private_key_path"] = str(d / "ssh_key")
     if known_hosts:
-        if not re.search(r"\s(ssh-|ecdsa-|sk-)\S+\s+\S+", known_hosts):
-            raise SecretError("known_hosts content does not look like host key lines")
+        if not re.search(r"^\S.*?\s(ssh-|ecdsa-|sk-)\S+\s+\S+", known_hosts, re.MULTILINE):
+            raise SecretError(
+                "known_hosts content does not look like host key lines "
+                "(expected '<host> <key-type> <base64-key>', e.g. output of `ssh-keyscan <host>`)"
+            )
         write_secret(d / "known_hosts", known_hosts.strip() + "\n")
         cfg["ssh"]["known_hosts_path"] = str(d / "known_hosts")
     if pg_password is not None and cfg.get("postgresql"):

@@ -35,8 +35,9 @@ def remote_sha256(ssh: SSHClient, base_dir: str, names: list[str], *, timeout: f
         return {}
     script = (
         f"cd -- {shlex.quote(base_dir)} && "
-        "if command -v ionice >/dev/null 2>&1; then P='nice -n 10 ionice -c2 -n7'; else P='nice -n 10'; fi; "
-        "$P xargs -0 -r sha256sum --"
+        # no word-splitting of a variable: zsh (unlike sh/bash) does not split unquoted $P
+        "if command -v ionice >/dev/null 2>&1; then nice -n 10 ionice -c2 -n7 xargs -0 -r sha256sum --; "
+        "else nice -n 10 xargs -0 -r sha256sum --; fi"
     )
     res = ssh.exec_shell(script, stdin="\0".join(names) + "\0", timeout=timeout, check=False)
     if res.returncode not in (0, 123):  # xargs 123: some sha256sum invocations failed (e.g. vanished file)
