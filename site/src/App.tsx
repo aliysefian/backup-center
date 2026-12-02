@@ -10,6 +10,7 @@ import {
   HardDrive,
   Menu,
   Moon,
+  PlayCircle,
   Search,
   Server,
   ShieldCheck,
@@ -20,36 +21,15 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { docs, groups, headingId, type DocPage } from "./content";
-
-type Route = { kind: "home" } | { kind: "doc"; slug: string };
-
-function parseRoute(): Route {
-  const value = window.location.hash.replace(/^#\/?/, "");
-  if (value.startsWith("docs/")) return { kind: "doc", slug: value.slice(5).split("#")[0] };
-  return { kind: "home" };
-}
-
-function docHref(slug: string, anchor?: string) {
-  return `#/docs/${slug}${anchor ? `#${anchor}` : ""}`;
-}
-
-function useRoute() {
-  const [route, setRoute] = React.useState<Route>(parseRoute);
-  React.useEffect(() => {
-    const update = () => setRoute(parseRoute());
-    window.addEventListener("hashchange", update);
-    return () => window.removeEventListener("hashchange", update);
-  }, []);
-  React.useEffect(() => window.scrollTo({ top: 0 }), [route.kind, route.kind === "doc" ? route.slug : ""]);
-  return route;
-}
+import { AppLink, docHref, useRoute } from "./navigation";
+import { ProductTour } from "./ProductTour";
 
 function Brand() {
   return (
-    <a className="brand" href="#/" aria-label="Backup Center documentation home">
+    <AppLink className="brand" href="#/" aria-label="Backup Center documentation home">
       <span className="brand-mark"><Database aria-hidden /></span>
       <span><strong>Backup Center</strong><small>Documentation</small></span>
-    </a>
+    </AppLink>
   );
 }
 
@@ -60,12 +40,13 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
       <aside className={`sidebar ${open ? "open" : ""}`}>
         <div className="sidebar-head"><Brand /><button className="icon-button sidebar-close" onClick={onClose} aria-label="Close navigation"><X /></button></div>
         <nav aria-label="Documentation">
-          <a className="overview-link" href="#/" onClick={onClose}><BookOpen /> Overview</a>
+          <AppLink className="overview-link" href="#/" onClick={onClose}><BookOpen /> Overview</AppLink>
+          <AppLink className="tour-link" href="#/tour" onClick={onClose}><PlayCircle /> Product tour</AppLink>
           {groups.map((group) => (
             <section className="nav-group" key={group}>
               <h2>{group}</h2>
               {docs.filter((doc) => doc.group === group).map((doc) => (
-                <a key={doc.slug} href={docHref(doc.slug)} onClick={onClose}>{doc.title}</a>
+                <AppLink key={doc.slug} href={docHref(doc.slug)} onClick={onClose}>{doc.title}</AppLink>
               ))}
             </section>
           ))}
@@ -90,9 +71,9 @@ function SearchBox({ onNavigate }: { onNavigate: () => void }) {
       {focused && query.length > 1 && (
         <div className="search-results">
           {results.length ? results.map((doc) => (
-            <a key={doc.slug} href={docHref(doc.slug)} onClick={() => { setQuery(""); onNavigate(); }}>
+            <AppLink key={doc.slug} href={docHref(doc.slug)} onClick={() => { setQuery(""); onNavigate(); }}>
               <span><strong>{doc.title}</strong><small>{doc.summary}</small></span><ChevronRight />
-            </a>
+            </AppLink>
           )) : <p>No matching documents</p>}
         </div>
       )}
@@ -143,7 +124,7 @@ function SystemMap() {
         <p className="eyebrow">How it fits together</p>
         <h3>{items[active].name}</h3>
         <p>{items[active].detail}</p>
-        <a href={docHref(active < 2 ? "architecture" : active === 2 ? "integrity-verification" : "restore-guide")}>Read the details <ArrowRight /></a>
+        <AppLink href={docHref(active < 2 ? "architecture" : active === 2 ? "integrity-verification" : "restore-guide")}>Read the details <ArrowRight /></AppLink>
       </div>
     </div>
   );
@@ -157,7 +138,7 @@ function Home() {
           <p className="eyebrow">Self-hosted backup and disaster recovery</p>
           <h1>Know your backups can be restored.</h1>
           <p>Backup Center pulls PostgreSQL databases and file trees over SSH, verifies each snapshot at multiple levels, and keeps recovery understandable under pressure.</p>
-          <div className="intro-actions"><a className="primary-button" href={docHref("installation")}>Install Backup Center <ArrowRight /></a><a className="text-button" href={docHref("architecture")}>Explore architecture</a></div>
+          <div className="intro-actions"><AppLink className="primary-button" href="#/tour">Explore the interface <ArrowRight /></AppLink><AppLink className="text-button" href={docHref("installation")}>Installation guide</AppLink></div>
         </div>
         <div className="terminal-window" aria-label="Quick start commands">
           <div className="terminal-bar"><span /><span /><span /><strong>Quick start</strong><CopyButton value={quickStart} /></div>
@@ -185,7 +166,7 @@ function Home() {
             ["backup-configuration", "Configure", "Define sources, schedules, verification, and retention."],
             ["operations-runbook", "Operate", "Run daily checks, drills, upgrades, and rotations."],
             ["restore-guide", "Recover", "Export and validate data before production recovery."],
-          ].map(([slug, title, summary], index) => <a href={docHref(slug)} key={slug}><span>0{index + 1}</span><h3>{title}</h3><p>{summary}</p><strong>Open guide <ArrowRight /></strong></a>)}
+          ].map(([slug, title, summary], index) => <AppLink href={docHref(slug)} key={slug}><span>0{index + 1}</span><h3>{title}</h3><p>{summary}</p><strong>Open guide <ArrowRight /></strong></AppLink>)}
         </div>
       </section>
     </main>
@@ -216,13 +197,16 @@ function DocArticle({ doc }: { doc: DocPage }) {
             h1: ({ children }) => <h1>{children}</h1>,
             h2: ({ children }) => <h2 id={headingId(children)}>{children}</h2>,
             h3: ({ children }) => <h3 id={headingId(children)}>{children}</h3>,
-            a: ({ href, children }) => <a href={rewriteLink(href, doc)}>{children}</a>,
+            a: ({ href, children }) => {
+              const resolved = rewriteLink(href, doc);
+              return resolved?.startsWith("#") ? <AppLink href={resolved}>{children}</AppLink> : <a href={resolved}>{children}</a>;
+            },
             pre: ({ children }) => <div className="code-block"><CopyButton value={String((children as React.ReactElement<{ children?: React.ReactNode }>)?.props?.children ?? "").replace(/\n$/, "")} /><pre>{children}</pre></div>,
           }}
         >{doc.content}</ReactMarkdown>
         <div className="doc-footer"><p>Found an issue in this guide?</p><a href={`https://github.com/aliysefian/backup-center/edit/main/docs/${doc.slug.replace(/-/g, "_").toUpperCase()}.md`} target="_blank" rel="noreferrer"><Github /> Edit on GitHub</a></div>
       </article>
-      <aside className="toc" aria-label="On this page"><h2>On this page</h2>{headings.map((heading) => <a key={heading} href={docHref(doc.slug, headingId(heading))}>{heading}</a>)}</aside>
+      <aside className="toc" aria-label="On this page"><h2>On this page</h2>{headings.map((heading) => <AppLink key={heading} href={docHref(doc.slug, headingId(heading))}>{heading}</AppLink>)}</aside>
     </main>
   );
 }
@@ -232,10 +216,8 @@ export function App() {
   const [navOpen, setNavOpen] = React.useState(false);
   const doc = route.kind === "doc" ? docs.find((item) => item.slug === route.slug) : undefined;
   React.useEffect(() => {
-    document.title = doc ? `${doc.title} | Backup Center` : "Backup Center Documentation";
-    const anchor = window.location.hash.split("#")[2];
-    if (anchor) window.setTimeout(() => document.getElementById(anchor)?.scrollIntoView(), 0);
-  }, [doc]);
+    document.title = route.kind === "tour" ? "Product Tour | Backup Center" : doc ? `${doc.title} | Backup Center` : "Backup Center Documentation";
+  }, [doc, route.kind]);
 
   return (
     <div className="app-shell">
@@ -249,7 +231,7 @@ export function App() {
           <ThemeButton />
           <a className="github-button" href="https://github.com/aliysefian/backup-center" target="_blank" rel="noreferrer"><Github /><span>GitHub</span></a>
         </header>
-        {route.kind === "home" ? <Home /> : doc ? <DocArticle doc={doc} /> : <main id="content" className="not-found"><h1>Document not found</h1><a href="#/">Return to documentation</a></main>}
+        {route.kind === "home" ? <Home /> : route.kind === "tour" ? <ProductTour /> : doc ? <DocArticle doc={doc} /> : <main id="content" className="not-found"><h1>Document not found</h1><AppLink href="#/">Return to documentation</AppLink></main>}
       </div>
     </div>
   );

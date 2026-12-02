@@ -69,7 +69,7 @@ secrets/                 generated secrets and source credentials (not in BACKUP
 
 ## Documentation
 
-The documentation is also available as a searchable React site on GitHub Pages. The site source is in `site/`; pushes to `main` that change `docs/` or `site/` are deployed by `.github/workflows/pages.yml`.
+The documentation is also available as a searchable React site on GitHub Pages, including an interactive tour of the operator UI. The site source is in `site/`; pushes to `main` that change `docs/` or `site/` are deployed by `.github/workflows/pages.yml`.
 
 Run it locally with `cd site && npm ci && npm run dev`.
 
