@@ -1,9 +1,9 @@
 import * as React from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, Folder, FolderOpen, Home, Pin, PinOff, ShieldCheck, TestTube2, Upload, Search, XCircle, CheckCircle2 } from "lucide-react";
 import { exportSnapshot, pinSnapshot, useCompare, useSnapshot, useSnapshotFiles, useSnapshotManifest, useSnapshotReport, useSnapshots, verifySnapshot } from "@/api/queries";
-import { ApiError } from "@/api/client";
+import { ApiError, api } from "@/api/client";
 import type { Job } from "@/api/types";
 import { useAuth } from "@/lib/auth";
 import { useDebounced } from "@/hooks/useDebounced";
@@ -37,6 +37,8 @@ export default function SnapshotDetailView() {
   const { can } = useAuth();
   const { toast } = useToast();
   const q = useSnapshot(id);
+  const replicas = useQuery({ queryKey: ["offsite-jobs", id], queryFn: () => api.get<{ items: { repository_id: string; state: string; result: { immutable?: boolean } | null }[] }>("/offsite/jobs", { snapshot_id: id }), enabled: !!id, refetchInterval: 10000 });
+  const destinations = useQuery({ queryKey: ["offsite-repositories"], queryFn: () => api.get<{ id: string; name: string }[]>("/offsite/repositories") });
   const tab = sp.get("tab") ?? "summary";
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportPaths, setExportPaths] = React.useState("");
@@ -136,6 +138,9 @@ export default function SnapshotDetailView() {
               </dl>
               <h2 className="mb-1 mt-4">Verification</h2>
               <VerificationChips snapshot={s} />
+              <h2 className="mb-1 mt-4">Destinations</h2>
+              <p className="text-xs">Local storage · {expired ? "expired" : "verified"}</p>
+              {(replicas.data?.items ?? []).map((r) => <p key={r.repository_id} className="text-xs">{destinations.data?.find((d) => d.id === r.repository_id)?.name ?? r.repository_id} · {r.state === "COMPLETED" ? `read-back verified · ${r.result?.immutable ? "retention verified" : "immutability unverified"}` : r.state}</p>)}
               <p className="mt-2 max-w-2xl text-xs text-muted-foreground">
                 “Not tested” means the check was not run for this snapshot; it is not a pass. Use Verify SHA-256 or Restore test to prove recoverability. A restore test validates that databases load, not production roles or privileges.
               </p>

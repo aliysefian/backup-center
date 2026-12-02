@@ -18,6 +18,7 @@ const SnapshotDetailPage = React.lazy(() => import("./pages/SnapshotDetailPage")
 const IntegrityPage = React.lazy(() => import("./pages/IntegrityPage"));
 const RecoveryPage = React.lazy(() => import("./pages/RecoveryPage"));
 const StoragePage = React.lazy(() => import("./pages/StoragePage"));
+const OffsitePage = React.lazy(() => import("./pages/OffsitePage"));
 const ActivityPage = React.lazy(() => import("./pages/ActivityPage"));
 const SettingsPage = React.lazy(() => import("./pages/SettingsPage"));
 
@@ -80,6 +81,7 @@ function RoutedPages() {
       <Route path="/integrity" element={<Protected><IntegrityPage /></Protected>} />
       <Route path="/recovery" element={<Protected><RecoveryPage /></Protected>} />
       <Route path="/storage" element={<Protected><StoragePage /></Protected>} />
+      <Route path="/storage/repositories" element={<Protected><OffsitePage /></Protected>} />
       <Route path="/activity" element={<Protected min="admin"><ActivityPage /></Protected>} />
       <Route path="/settings" element={<Protected><SettingsPage /></Protected>} />
       <Route path="*" element={<Protected><NotFoundPage /></Protected>} />

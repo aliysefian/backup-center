@@ -13,6 +13,9 @@ import { GrowthChart } from "@/features/storage/growth-chart";
 import { RetentionCard } from "@/features/storage/retention";
 import { formatBytes } from "@/lib/format";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import { Cloud } from "lucide-react";
 
 function KV({ k, children }: { k: string; children: React.ReactNode }) {
   return (
@@ -127,7 +130,7 @@ export default function StoragePage() {
   const q = useStorage();
   return (
     <>
-      <PageHeader title={<span className="flex items-center gap-2"><HardDrive className="h-5 w-5" />Storage</span>} description="Where backups live, how much space they use and what retention would remove." />
+      <PageHeader title={<span className="flex items-center gap-2"><HardDrive className="h-5 w-5" />Storage</span>} description="Where backups live, how much space they use and what retention would remove." actions={<Button variant="outline" asChild><Link to="/storage/repositories"><Cloud /> Repositories</Link></Button>} />
       <QueryState q={q} skeleton={<DefaultSkeleton rows={6} />}>{(s) => <Content s={s} />}</QueryState>
     </>
   );

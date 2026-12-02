@@ -1,6 +1,6 @@
 import * as React from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { Activity, Camera, Database, HardDrive, History, LayoutDashboard, LifeBuoy, LogOut, Menu, Moon, Server, Settings, ShieldCheck, Sun, KeyRound, ListChecks } from "lucide-react";
+import { Activity, Camera, Cloud, Database, HardDrive, History, LayoutDashboard, LifeBuoy, LogOut, Menu, Moon, Server, Settings, ShieldCheck, Sun, KeyRound, ListChecks } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,7 @@ export const NAV: NavItem[] = [
   { to: "/integrity", label: "Integrity", icon: ShieldCheck },
   { to: "/recovery", label: "Recovery", icon: LifeBuoy },
   { to: "/storage", label: "Storage", icon: HardDrive },
+  { to: "/storage/repositories", label: "Repositories", icon: Cloud },
   { to: "/activity", label: "Activity", icon: History, admin: true },
   { to: "/settings", label: "Settings", icon: Settings },
 ];

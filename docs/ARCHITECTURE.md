@@ -259,15 +259,6 @@ Stage by stage detail is in [INTEGRITY_VERIFICATION.md](INTEGRITY_VERIFICATION.m
 | HMAC-signed manifest | Detects accidental or partial tampering of stored snapshots | The key lives on the same host; it does not protect against an attacker who controls the Backup Center host |
 | Direct production restore not implemented | A one-click overwrite of production is dangerous | Recovery is an export plus a documented manual procedure |
 
-## 14. Extension point: offsite storage
+## 14. Optional offsite architecture
 
-There is no formal storage-provider interface. Storage behaviour is selected by `Settings.storage_mode` (`Literal["restic", "filesystem"]`) and implemented as branches in:
-
-* `backup/pipeline.py: stage_commit` (write path),
-* `services/snapshots.py: materialize`, `open_file_stream`, `restic_for` (read path),
-* `services/retention.py: apply_retention` (forget/prune),
-* `worker/kinds.py: run_repository_check`.
-
-`storage/restic.py: Restic` is a thin wrapper that always points at a local path (`repositories/<source_id>`).
-
-The practical seam for offsite copies is the job-kind registry: `worker/kinds.py: KINDS` maps a job `kind` string to a function `(JobContext) -> final_state`, and `scheduler/service.py: maintenance` enqueues periodic kinds through `_maybe(...)`. A future "offsite replicate" feature (for example `restic copy` into a second repository) would be a new entry in `KINDS` plus a scheduler hook. None of this exists today; until it does, copy repositories to offsite storage outside the product (see [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md)).
+Verified local snapshots may be replicated asynchronously to multiple independent S3-compatible repositories. A second durable SQLite queue and a worker thread handle uploads without occupying the local source backup slot. Each encrypted artifact is read back and checked against the signed local manifest before an HMAC-signed completion marker is written. Cloud recovery points are discovered from those markers even after loss of the original metadata database. See [OFFSITE_STORAGE.md](OFFSITE_STORAGE.md) for storage layout, security boundaries, migrations, and current limitations.

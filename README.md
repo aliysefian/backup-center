@@ -83,6 +83,7 @@ Run it locally with `cd site && npm ci && npm run dev`.
 | [docs/SSH_SETUP.md](docs/SSH_SETUP.md) | least-privilege SSH account, key restrictions, host-key verification |
 | [docs/POSTGRESQL_SETUP.md](docs/POSTGRESQL_SETUP.md) | backup role, pg_dump version rules, modes, `bookdb` / `bookdb_new` |
 | [docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md) | layout, dedicated disk, markers, permissions, capacity, quarantine |
+| [docs/OFFSITE_STORAGE.md](docs/OFFSITE_STORAGE.md) | optional AWS/ParsPack/generic S3 repositories, encrypted replication, recovery, provider limitations |
 | [docs/BACKUP_CONFIGURATION.md](docs/BACKUP_CONFIGURATION.md) | full YAML reference, consistency modes, scheduling, CLI and API |
 | [docs/INTEGRITY_VERIFICATION.md](docs/INTEGRITY_VERIFICATION.md) | what each verification level proves, statuses, final job states |
 | [docs/RESTORE_GUIDE.md](docs/RESTORE_GUIDE.md) | Recovery center, restore test limits, manual full-recovery validation |
@@ -104,7 +105,7 @@ Limitations to know before relying on it:
 * In `tunnel` mode the "source" checksum is computed on the local copy of the dump, so transfer is not independently checksummed.
 * The worker image has PostgreSQL clients 15 to 18; set `RESTORE_PG_MAJOR` to at least your highest source major (default 17). `restore-db` includes only PostgreSQL contrib extensions unless you set `RESTORE_DB_EXTRA_PACKAGES`.
 * Single-host deployment with SQLite: no high availability, no network filesystem for `data/`. The metadata database is not part of any snapshot; back it up separately. `admin rebuild-index` restores the snapshot index from disk, but job history, audit log, users and notification settings cannot be rebuilt.
-* There is no offsite replication and no immutability in the product; copy repositories offsite yourself ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md#7-offsite-copies)). The manifest signing key and restic password live on the same host as the data.
+* Offsite S3 replication is optional and disabled by default; live AWS and ParsPack validation is pending. No repository is described as immutable without verified Object Lock and retention ([docs/OFFSITE_STORAGE.md](docs/OFFSITE_STORAGE.md)). Escrow the offsite key away from this host.
 * Databases are dumped sequentially and are not mutually consistent; directory copies are best-effort unless you provide a freeze/snapshot hook, which is trusted, not verified.
 * TLS and the reverse proxy are the operator's job; the UI is published on loopback only (127.0.0.1).
 * The api container can read UI-uploaded secrets (SSH keys, passwords) under `data/secrets` and holds the restic password and signing key; use file-based secrets in `secrets/sources/` (worker only) for stronger separation ([docs/SECURITY.md](docs/SECURITY.md#3-secret-handling)).

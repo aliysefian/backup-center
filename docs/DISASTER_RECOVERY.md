@@ -252,7 +252,7 @@ Job history, logs, audit log, users, notification settings and verification hist
 
 ## 7. Offsite copies
 
-Offsite replication is **not implemented** in Backup Center. Everything lives on one host/disk unless you copy it. For a real disaster-recovery posture, copy at least `repositories/` (restic mode) or `verified/` (filesystem mode), the metadata backups of 5.1 and the escrowed secrets, to another site.
+Backup Center supports optional S3 offsite replication with independent encrypted recovery points. It is disabled until an administrator configures a repository and assignments. Follow [OFFSITE_STORAGE.md](OFFSITE_STORAGE.md) for cloud-only recovery. For deployments that have not enabled S3, copy at least `repositories/` (restic mode) or `verified/` (filesystem mode), the metadata backups of 5.1 and the escrowed secrets, to another site.
 
 Options:
 
@@ -266,9 +266,9 @@ Options:
 * File-level sync of `repositories/<source>` (for example `rclone sync` or `rsync -aH`). Restic packs are write-once; copying while no backup, retention or prune is running for that source gives a consistent copy. A copy taken mid-prune may be inconsistent: run `restic check` on the copy.
 * Filesystem mode: `rsync -aH --delete-after verified/ offsite:/...` preserves hard links.
 
-Run these from the host (cron or systemd timer) with their own credentials; the Backup Center containers have no credentials for offsite targets. Monitor them: see [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#monitoring). The extension seam for a future built-in feature is described in [ARCHITECTURE.md](ARCHITECTURE.md#14-extension-point-offsite-storage).
+If using the manual options above, run these from the host (cron or systemd timer) with their own credentials. Monitor them: see [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#monitoring).
 
-Ransomware or an operator error on the backup host can delete local backups; there is no immutability or object lock in the product.
+Ransomware or operator error on the backup host can delete local backups. Cloud immutability is only claimed when versioning and provider Object Lock retention on actual objects are verified; ordinary cloud copies have no guaranteed immutability.
 
 ## 8. RPO and RTO
 
@@ -301,3 +301,6 @@ To improve RPO: schedule more often only if the source tolerates the load (one s
 * Hooks (`write_freeze`, `filesystem_snapshot`) are executed on trust. The report records that they ran, not that they worked. Writes are unfrozen right after the data was captured; a failing unfreeze hook raises a job warning that must not be ignored.
 * A snapshot is a point-in-time copy of what the SSH user could read. Anything not in a configured database or directory (application code, configuration, secrets, other databases, cron, certificates) is not backed up.
 * The restore test proves loadability, not roles, privileges, or application behaviour ([RESTORE_GUIDE.md](RESTORE_GUIDE.md#5-manual-full-recovery-validation)).
+## Offsite-only recovery
+
+When both the production server and the Backup Center host are lost, recover the offsite encryption key and original repository ID from independent escrow. A fresh Backup Center installation can configure the old repository ID, discover signed cloud completion markers, import its remote catalog, and stream verified artifacts into an isolated recovery area. Follow the detailed sequence and limitations in [OFFSITE_STORAGE.md](OFFSITE_STORAGE.md#cloud-only-disaster-recovery). Do not rely on cloud recovery until a full rehearsal with actual provider credentials succeeds.
