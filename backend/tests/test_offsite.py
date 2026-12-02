@@ -30,6 +30,8 @@ def test_streaming_encryption_roundtrip_and_tamper():
         decrypt_stream(io.BytesIO(tampered), key, "artifact")
     with pytest.raises(InvalidTag):
         decrypt_stream(io.BytesIO(encrypted), key, "different artifact")
+    with pytest.raises(InterruptedError):
+        decrypt_stream(io.BytesIO(encrypted), key, "artifact", cancel=lambda: True)
 
 
 def test_endpoint_and_key_validation(monkeypatch):
@@ -81,6 +83,22 @@ def test_repository_schedule_and_minimum_lock():
     locked = {"lock_mode": "COMPLIANCE", "retain_until": datetime.now(UTC) + timedelta(days=2)}
     assert _protected(locked, 1)
     assert not _protected(locked, 3)
+
+
+def test_interrupted_cloud_check_is_requeued(env):
+    from backup_center.models import CloudRecoveryJob, StorageRepository
+
+    with session_scope() as s:
+        repo = StorageRepository(name="interrupt test", provider="aws", bucket="interrupt-bucket", region="us-east-1")
+        s.add(repo)
+        s.flush()
+        check = CloudRecoveryJob(repository_id=repo.id, snapshot_id="old-snapshot", kind="VERIFY")
+        s.add(check)
+        s.flush()
+        check_id = check.id
+    assert cloud_recovery.claim("worker-one", env) == check_id
+    cloud_recovery.finish(check_id, "worker-one", error=InterruptedError("shutdown"))
+    assert cloud_recovery.claim("worker-two", env) == check_id
 
 
 class MemoryS3:

@@ -6,6 +6,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
@@ -47,11 +48,15 @@ def finish(job_id: str, owner: str, result: dict | None = None, error: Exception
         job = s.get(CloudRecoveryJob, job_id)
         if not job or job.lease_owner != owner:
             return
-        job.lease_owner, job.lease_expires_at, job.finished_at = None, None, utcnow()
-        job.state, job.result, job.error = ("COMPLETED", result, None) if result else ("FAILED", None, type(error).__name__ if error else "interrupted")
+        job.lease_owner, job.lease_expires_at = None, None
+        if isinstance(error, InterruptedError):
+            job.state, job.finished_at, job.error = "QUEUED", None, None
+        else:
+            job.finished_at = utcnow()
+            job.state, job.result, job.error = ("COMPLETED", result, None) if result else ("FAILED", None, type(error).__name__ if error else "interrupted")
 
 
-def recover(job_id: str, st: Settings) -> dict:
+def recover(job_id: str, st: Settings, should_cancel: Callable[[], bool] = lambda: False) -> dict:
     with session_scope() as s:
         job = s.get(CloudRecoveryJob, job_id)
         if not job or job.state != "RUNNING":
@@ -85,6 +90,8 @@ def recover(job_id: str, st: Settings) -> dict:
         raise ValueError("recovery destination already exists; inspect it before retrying")
     try:
         for artifact in point["artifacts"]:
+            if should_cancel():
+                raise InterruptedError("recovery interrupted")
             path = artifact["path"]
             if path not in by_path or path.startswith("/") or "\\" in path or any(p in ("", ".", "..") for p in path.split("/")):
                 raise ValueError("invalid remote artifact path")
@@ -96,7 +103,7 @@ def recover(job_id: str, st: Settings) -> dict:
             dest = safe_join(scratch, path)
             dest.parent.mkdir(parents=True, exist_ok=True)
             with provider.get(object_key, artifact.get("version_id")) as stream, dest.open("xb") as output:
-                digest, encrypted_digest, count = decrypt_stream(stream, key, object_key, output.write)
+                digest, encrypted_digest, count = decrypt_stream(stream, key, object_key, output.write, should_cancel)
             if digest != artifact["sha256"] or encrypted_digest != artifact["encrypted_sha256"] or count != artifact["size"]:
                 raise ValueError("downloaded artifact failed checksum verification")
         (scratch / "manifest.json").write_bytes(manifest_bytes)
@@ -107,7 +114,7 @@ def recover(job_id: str, st: Settings) -> dict:
             if not artifact["path"].startswith("databases/") or not artifact["path"].endswith(".dump"):
                 continue
             name = artifact["resource"]
-            restored = run_restore_test(st, job_id, DatabaseConfig(name=name), safe_join(scratch, artifact["path"]), {}, {})
+            restored = run_restore_test(st, job_id, DatabaseConfig(name=name), safe_join(scratch, artifact["path"]), {}, {}, should_cancel=should_cancel)
             restore_results.append(restored)
         report = {"snapshot_id": snap_id, "repository_id": repo.id, "source_id": point["source_id"],
                   "files": len(point["artifacts"]), "verified_at": utcnow().isoformat(), "restore_tests": restore_results,
@@ -120,7 +127,7 @@ def recover(job_id: str, st: Settings) -> dict:
             shutil.rmtree(scratch)
 
 
-def verify_remote(job_id: str, st: Settings) -> dict:
+def verify_remote(job_id: str, st: Settings, should_cancel: Callable[[], bool] = lambda: False) -> dict:
     """Re-read every encrypted object; the historical local snapshot is unnecessary."""
     with session_scope() as s:
         job = s.get(CloudRecoveryJob, job_id)
@@ -138,11 +145,13 @@ def verify_remote(job_id: str, st: Settings) -> dict:
     key = offsite_key(st)
     checked = 0
     for artifact in point["artifacts"]:
+        if should_cancel():
+            raise InterruptedError("remote verification interrupted")
         object_key = f"{root}/artifacts/{artifact['path']}.{artifact['upload_id']}.{artifact['attempt']}.bcenc"
         if object_key != artifact["key"]:
             raise ValueError("invalid remote object key")
         with provider.get(object_key, artifact.get("version_id")) as body:
-            digest, cipher_digest, count = decrypt_stream(body, key, object_key)
+            digest, cipher_digest, count = decrypt_stream(body, key, object_key, cancel=should_cancel)
         if (digest, cipher_digest, count) != (artifact["sha256"], artifact["encrypted_sha256"], artifact["size"]):
             raise ValueError("remote artifact checksum mismatch")
         checked += count

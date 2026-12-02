@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     offsite_key_file: Path = Path("/run/secrets/offsite_key")
     s3_allowed_endpoints: str = ""  # comma-separated hostnames explicitly approved for custom endpoints
     offsite_max_bps: int = Field(default=0, ge=0)  # 0 disables upload bandwidth limiting
+    offsite_workers: int = Field(default=1, ge=1, le=4)
     config_file: Path = Path("/app/config/backup.yaml")
     secrets_dir: Path = Path("/run/secrets")
 

@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import random
+from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 
 from sqlalchemy import select, update
@@ -164,7 +165,7 @@ def _cancelled(job_id: str, owner: str) -> bool:
         return not j or j.lease_owner != owner or j.cancel_requested
 
 
-def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
+def replicate(job_id: str, owner: str, st: Settings | None = None, should_cancel: Callable[[], bool] = lambda: False) -> dict:
     st = st or get_settings()
     with session_scope() as s:
         j = s.get(ReplicationJob, job_id)
@@ -212,13 +213,13 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
         running.bytes_total = sum(f["size_bytes"] for f in files)
     artifacts: list[dict] = []
     for f in files:
-        if _cancelled(job_id, owner):
+        if should_cancel() or _cancelled(job_id, owner):
             raise InterruptedError("replication cancelled")
         path = f["path"]
         if path.startswith("/") or any(p in ("", ".", "..") for p in path.split("/")):
             raise ValueError("unsafe snapshot file path")
         object_key = f"{root}/artifacts/{path}.{job_id}.{attempt}.bcenc"
-        reader = EncryptReader(_chunks(snap, path, st), key, object_key, lambda: _cancelled(job_id, owner), st.offsite_max_bps)
+        reader = EncryptReader(_chunks(snap, path, st), key, object_key, lambda: should_cancel() or _cancelled(job_id, owner), st.offsite_max_bps)
         info = provider.upload(object_key, reader)
         expected = f.get("destination_sha256")
         if reader.plain_size != f["size_bytes"] or reader.plain_hash.hexdigest() != expected:
@@ -256,7 +257,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
                 raise ValueError("remote metadata read-back mismatch")
         if repo.require_immutability and not _protected(info, repo.min_retention_days):
             raise ValueError("remote metadata is not retention-protected")
-    if _cancelled(job_id, owner):
+    if should_cancel() or _cancelled(job_id, owner):
         raise InterruptedError("replication lease lost before completing remote recovery point")
     # The complete marker is last. Never list uncommitted artifacts as recovery points.
     completed = {"version": 1, "installation_id": installation_id(st), "repository_id": repo_id, "snapshot_id": snap_id,

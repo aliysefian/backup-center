@@ -122,7 +122,8 @@ class EncryptReader(io.RawIOBase):
         return out
 
 
-def decrypt_stream(body, key: bytes, aad: str, sink: Callable[[bytes], None] | None = None) -> tuple[str, str, int]:  # noqa: ANN001
+def decrypt_stream(body, key: bytes, aad: str, sink: Callable[[bytes], None] | None = None,
+                   cancel: Callable[[], bool] = lambda: False) -> tuple[str, str, int]:  # noqa: ANN001
     head = body.read(len(MAGIC) + 12)
     if len(head) != len(MAGIC) + 12 or not head.startswith(MAGIC):
         raise ValueError("unknown encrypted artifact format")
@@ -133,6 +134,8 @@ def decrypt_stream(body, key: bytes, aad: str, sink: Callable[[bytes], None] | N
     held = b""
     size = 0
     while part := body.read(CHUNK):
+        if cancel():
+            raise InterruptedError("remote transfer interrupted")
         cipher_hash.update(part)
         held += part
         if len(held) <= 16:
