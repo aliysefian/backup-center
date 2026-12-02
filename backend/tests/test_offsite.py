@@ -190,7 +190,8 @@ def test_sdk_multipart_upload_and_streaming_readback(env, monkeypatch):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
-    repo = StorageRepository(name="sdk test", provider="aws", bucket="moto-test-bucket", region="us-east-1")
+    repo = StorageRepository(name="sdk test", provider="aws", bucket="moto-test-bucket", region="us-east-1",
+                             storage_class="STANDARD_IA", server_side_encryption="AES256")
     contents = b"x" * (9 * 1024 * 1024)
     with mock_aws():
         boto3.client("s3", region_name="us-east-1").create_bucket(Bucket=repo.bucket)
@@ -199,6 +200,9 @@ def test_sdk_multipart_upload_and_streaming_readback(env, monkeypatch):
         reader = EncryptReader((contents[i:i + 1024 * 1024] for i in range(0, len(contents), 1024 * 1024)), key, "test/key")
         info = storage.upload("test/key", reader)
         assert info["bytes"] == len(contents) + 35
+        head = storage.client.head_object(Bucket=repo.bucket, Key="test/key")
+        assert head["StorageClass"] == "STANDARD_IA"
+        assert head["ServerSideEncryption"] == "AES256"
         with storage.get("test/key") as stream:
             digest, _, count = decrypt_stream(stream, key, "test/key")
         assert digest == hashlib.sha256(contents).hexdigest()
@@ -267,7 +271,7 @@ def test_additive_migration_preserves_historical_snapshots(tmp_path, monkeypatch
     command.upgrade(cfg, "head")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT id,logical_size FROM snapshots WHERE id='historical-id'").fetchone() == ("historical-id", 47)
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
     reset_settings_cache()
 
 

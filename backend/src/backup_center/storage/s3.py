@@ -202,12 +202,22 @@ class S3StorageProvider:
     def upload(self, key: str, reader: EncryptReader) -> dict:
         from boto3.s3.transfer import TransferConfig
 
-        self.client.upload_fileobj(reader, self.repo.bucket, key, Config=TransferConfig(
+        self.client.upload_fileobj(reader, self.repo.bucket, key, ExtraArgs=self._upload_options(), Config=TransferConfig(
             multipart_threshold=8 * 1024 * 1024, multipart_chunksize=8 * 1024 * 1024, use_threads=False))
         return self.head(key)
 
+    def _upload_options(self) -> dict:
+        options = {}
+        if self.repo.storage_class:
+            options["StorageClass"] = self.repo.storage_class
+        if self.repo.server_side_encryption:
+            options["ServerSideEncryption"] = self.repo.server_side_encryption
+        if self.repo.kms_key_id:
+            options["SSEKMSKeyId"] = self.repo.kms_key_id
+        return options
+
     def put(self, key: str, payload: bytes) -> dict:
-        self.client.put_object(Bucket=self.repo.bucket, Key=key, Body=payload, ContentType="application/json")
+        self.client.put_object(Bucket=self.repo.bucket, Key=key, Body=payload, ContentType="application/json", **self._upload_options())
         return self.head(key)
 
     def head(self, key: str, version: str | None = None) -> dict:

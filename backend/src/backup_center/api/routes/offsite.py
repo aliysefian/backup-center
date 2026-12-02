@@ -39,6 +39,9 @@ class RepositoryInput(BaseModel):
     region: str | None = Field(default=None, max_length=120)
     prefix: str = "backup-center"
     addressing_style: Literal["auto", "path", "virtual"] = "auto"
+    storage_class: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z0-9_]+$")
+    server_side_encryption: Literal["AES256", "aws:kms"] | None = None
+    kms_key_id: str | None = Field(default=None, max_length=512)
     enabled: bool = False
     require_immutability: bool = False
     assignments: dict[str, list[str]] = Field(default_factory=dict)
@@ -61,6 +64,10 @@ class RepositoryInput(BaseModel):
             raise ValueError("access and secret keys must be provided together")
         if self.provider != "aws" and not self.access_key_id:
             raise ValueError("S3-compatible repositories require explicit credentials")
+        if self.kms_key_id and self.server_side_encryption != "aws:kms":
+            raise ValueError("KMS key ID requires aws:kms server-side encryption")
+        if self.provider != "aws" and (self.server_side_encryption == "aws:kms" or self.kms_key_id):
+            raise ValueError("AWS KMS is only available in the AWS profile")
         if self.enabled and not self.assignments:
             raise ValueError("assign at least one source before enabling replication")
         if any(not names or len(names) != len(set(names)) for names in self.assignments.values()):
@@ -114,7 +121,8 @@ def _credentials(repo_id: str, access: str, secret: str, token: str | None) -> s
 def _view(repo: StorageRepository) -> dict:
     return {"id": repo.id, "name": repo.name, "provider": repo.provider, "bucket": repo.bucket,
             "endpoint": repo.endpoint, "region": repo.region, "prefix": repo.prefix,
-            "addressing_style": repo.addressing_style, "enabled": repo.enabled,
+            "addressing_style": repo.addressing_style, "storage_class": repo.storage_class,
+            "server_side_encryption": repo.server_side_encryption, "kms_key_id": repo.kms_key_id, "enabled": repo.enabled,
             "require_immutability": repo.require_immutability, "assignments": repo.assignments,
             "capabilities": repo.capabilities or {}, "last_checked_at": repo.last_checked_at,
             "credentials_present": bool(repo.credentials_path), "created_at": repo.created_at}
@@ -146,6 +154,7 @@ def add_repository(body: RepositoryInput, request: Request, s: DB, p: auth.Admin
     _validate_assignments(s, body.assignments)
     repo = StorageRepository(id=body.recovery_repository_id or new_id(), name=body.name, provider=body.provider, bucket=body.bucket,
         endpoint=body.endpoint, region=body.region, prefix=body.prefix.strip("/"), addressing_style=body.addressing_style,
+        storage_class=body.storage_class, server_side_encryption=body.server_side_encryption, kms_key_id=body.kms_key_id,
         enabled=body.enabled, require_immutability=body.require_immutability, assignments=body.assignments)
     if body.access_key_id and body.secret_access_key:
         repo.credentials_path = _credentials(repo.id, body.access_key_id, body.secret_access_key, body.session_token)
