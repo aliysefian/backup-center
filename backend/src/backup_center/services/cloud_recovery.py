@@ -118,3 +118,36 @@ def recover(job_id: str, st: Settings) -> dict:
     finally:
         if scratch.exists():
             shutil.rmtree(scratch)
+
+
+def verify_remote(job_id: str, st: Settings) -> dict:
+    """Re-read every encrypted object; the historical local snapshot is unnecessary."""
+    with session_scope() as s:
+        job = s.get(CloudRecoveryJob, job_id)
+        if not job or job.state != "RUNNING" or job.kind != "VERIFY":
+            raise RuntimeError("remote verification job is not running")
+        repo = s.get(StorageRepository, job.repository_id)
+        if not repo:
+            raise ValueError("repository not found")
+        snapshot_id = job.snapshot_id
+    point = next((p for p in remote_points(repo, st) if p["snapshot_id"] == snapshot_id), None)
+    if point is None:
+        raise ValueError("remote recovery point is missing or incomplete")
+    provider = S3StorageProvider(repo, st)
+    root = object_root(repo, point["installation_id"], snapshot_id)
+    key = offsite_key(st)
+    checked = 0
+    for artifact in point["artifacts"]:
+        object_key = f"{root}/artifacts/{artifact['path']}.bcenc"
+        if object_key != artifact["key"]:
+            raise ValueError("invalid remote object key")
+        with provider.get(object_key, artifact.get("version_id")) as body:
+            digest, cipher_digest, count = decrypt_stream(body, key, object_key)
+        if (digest, cipher_digest, count) != (artifact["sha256"], artifact["encrypted_sha256"], artifact["size"]):
+            raise ValueError("remote artifact checksum mismatch")
+        checked += count
+    with provider.get(f"{root}/manifest.json") as body:
+        if hashlib.sha256(body.read(32 * 1024 * 1024 + 1)).hexdigest() != point["manifest_sha256"]:
+            raise ValueError("remote manifest checksum mismatch")
+    return {"snapshot_id": snapshot_id, "repository_id": repo.id, "verified_at": utcnow().isoformat(),
+            "artifacts": len(point["artifacts"]), "verified_bytes": checked, "immutable": point.get("immutable", False)}

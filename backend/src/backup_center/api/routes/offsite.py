@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...core.config import SourceConfig, get_settings
@@ -258,6 +258,27 @@ def list_jobs(s: DB, p: auth.Viewer, repository_id: str | None = None, snapshot_
     return {"items": [_job(j) for j in rows], "total": total, "page": page, "page_size": page_size}
 
 
+@router.get("/stats")
+def repository_stats(s: DB, p: auth.Viewer) -> dict:
+    result = {}
+    for repo in s.scalars(select(StorageRepository)):
+        result[repo.id] = {
+            "pending": s.scalar(select(func.count(ReplicationJob.id)).where(ReplicationJob.repository_id == repo.id,
+                ReplicationJob.state.in_(("QUEUED", "UPLOADING", "VERIFYING", "RETRY_WAIT")))) or 0,
+            "failed": s.scalar(select(func.count(ReplicationJob.id)).where(ReplicationJob.repository_id == repo.id, ReplicationJob.state == "FAILED")) or 0,
+            "completed": s.scalar(select(func.count(ReplicationJob.id)).where(ReplicationJob.repository_id == repo.id, ReplicationJob.state == "COMPLETED")) or 0,
+            "logical_bytes": s.scalar(select(func.coalesce(func.sum(ReplicationJob.bytes_done), 0)).where(
+                ReplicationJob.repository_id == repo.id, ReplicationJob.state == "COMPLETED")) or 0,
+            "last_replication": s.scalar(select(func.max(ReplicationJob.finished_at)).where(
+                ReplicationJob.repository_id == repo.id, ReplicationJob.state == "COMPLETED")),
+            "last_verification": s.scalar(select(func.max(CloudRecoveryJob.finished_at)).where(
+                CloudRecoveryJob.repository_id == repo.id, CloudRecoveryJob.kind == "VERIFY", CloudRecoveryJob.state == "COMPLETED")),
+            "last_restore_test": s.scalar(select(func.max(CloudRecoveryJob.finished_at)).where(
+                CloudRecoveryJob.repository_id == repo.id, CloudRecoveryJob.kind == "RECOVER", CloudRecoveryJob.state == "COMPLETED")),
+        }
+    return result
+
+
 @router.post("/jobs/{job_id}/retry", status_code=202)
 def retry_job(job_id: str, request: Request, s: DB, p: auth.Operator) -> dict:
     job = s.get(ReplicationJob, job_id)
@@ -337,9 +358,19 @@ def start_recovery(body: RecoverInput, request: Request, s: DB, p: auth.Operator
     return {"id": job.id, "state": job.state, "snapshot_id": job.snapshot_id}
 
 
+@router.post("/verification", status_code=202)
+def start_remote_verification(body: RecoverInput, request: Request, s: DB, p: auth.Operator) -> dict:
+    if not s.get(StorageRepository, body.repository_id):
+        raise HTTPException(404, "repository not found")
+    job = CloudRecoveryJob(id=new_id(), repository_id=body.repository_id, snapshot_id=body.snapshot_id, kind="VERIFY")
+    s.add(job)
+    auth.audit(s, p.name, "offsite.verification.start", job.id, {"repository": body.repository_id, "snapshot": body.snapshot_id}, auth.client_ip(request))
+    return {"id": job.id, "state": job.state, "snapshot_id": job.snapshot_id, "kind": job.kind}
+
+
 @router.get("/recovery")
 def list_cloud_recovery(s: DB, p: auth.Viewer) -> list[dict]:
-    return [{"id": j.id, "repository_id": j.repository_id, "snapshot_id": j.snapshot_id, "state": j.state,
+    return [{"id": j.id, "repository_id": j.repository_id, "snapshot_id": j.snapshot_id, "kind": j.kind, "state": j.state,
              "created_at": j.created_at, "finished_at": j.finished_at, "result": j.result, "error": j.error}
             for j in s.scalars(select(CloudRecoveryJob).order_by(CloudRecoveryJob.created_at.desc()).limit(100))]
 

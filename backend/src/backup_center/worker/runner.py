@@ -16,7 +16,7 @@ from sqlalchemy import select
 from ..backup.pipeline import IntegrityFailure, PermanentFailure, TransientFailure, execute_backup, quarantine
 from ..core.config import SourceConfig, get_settings
 from ..core.db import session_scope
-from ..models import Heartbeat, Job, ReplicationJob, Snapshot, Source, SourceRevision
+from ..models import CloudRecoveryJob, Heartbeat, Job, ReplicationJob, Snapshot, Source, SourceRevision
 from ..models.base import utcnow
 from ..monitoring import notify
 from ..providers.proc import Cancelled, CommandError
@@ -98,7 +98,9 @@ class Worker:
                 if recovery_id:
                     self.cloud_recovery_job = recovery_id
                     try:
-                        report = cloud_recovery.recover(recovery_id, self.settings)
+                        with session_scope() as s:
+                            check = s.get(CloudRecoveryJob, recovery_id).kind == "VERIFY"
+                        report = (cloud_recovery.verify_remote if check else cloud_recovery.recover)(recovery_id, self.settings)
                         cloud_recovery.finish(recovery_id, self.owner, result=report)
                     except Exception as e:  # noqa: BLE001
                         log.warning("cloud recovery %s failed: %s", recovery_id, type(e).__name__)

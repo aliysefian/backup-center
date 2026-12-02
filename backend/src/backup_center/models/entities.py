@@ -251,6 +251,7 @@ class CloudRecoveryJob(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     repository_id: Mapped[str] = mapped_column(ForeignKey("storage_repositories.id"), index=True)
     snapshot_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(16), default="RECOVER")  # RECOVER | VERIFY
     state: Mapped[str] = mapped_column(String(20), default="QUEUED")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

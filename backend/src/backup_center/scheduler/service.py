@@ -16,8 +16,8 @@ from sqlalchemy import func, select
 
 from ..core.config import SourceConfig, get_settings
 from ..core.db import session_scope
-from ..models import ACTIVE_STATES, Heartbeat, Job, Lease, Snapshot, Source, Verification
-from ..models.base import utcnow
+from ..models import ACTIVE_STATES, CloudRecoveryJob, Heartbeat, Job, Lease, RemoteRecoveryPoint, ReplicationJob, Snapshot, Source, StorageRepository, Verification
+from ..models.base import new_id, utcnow
 from ..monitoring import notify
 from ..services import jobs as jobsvc
 from .timeutil import next_occurrence
@@ -145,6 +145,20 @@ class Scheduler:
                 last_ret = s.scalar(select(func.max(Job.created_at)).where(Job.source_id == src.id, Job.kind == "retention"))
                 if last_sched is not None and (last_ret is None or last_sched > last_ret):
                     self._maybe(s, src.id, "retention", timedelta(0), {"prune": True}, force_due=False)
+            for repo in s.scalars(select(StorageRepository).where(StorageRepository.enabled.is_(True))):
+                latest = s.scalars(select(ReplicationJob).where(ReplicationJob.repository_id == repo.id,
+                    ReplicationJob.state == "COMPLETED").order_by(ReplicationJob.finished_at.desc()).limit(1)).first()
+                imported = s.scalars(select(RemoteRecoveryPoint).where(RemoteRecoveryPoint.repository_id == repo.id)
+                    .order_by(RemoteRecoveryPoint.imported_at.desc()).limit(1)).first()
+                snapshot_id = latest.snapshot_id if latest else imported.snapshot_id if imported else None
+                first = latest.finished_at if latest else imported.imported_at if imported else None
+                if not snapshot_id or not first:
+                    continue
+                for kind, interval in (("VERIFY", timedelta(days=7)), ("RECOVER", timedelta(days=30))):
+                    last = s.scalar(select(func.max(CloudRecoveryJob.created_at)).where(
+                        CloudRecoveryJob.repository_id == repo.id, CloudRecoveryJob.kind == kind))
+                    if now - (last or first) > interval:
+                        s.add(CloudRecoveryJob(id=new_id(), repository_id=repo.id, snapshot_id=snapshot_id, kind=kind))
         for event, title, body, sid in alerts:
             notify.notify(event, title, body, source_id=sid)
         for key in resolve:

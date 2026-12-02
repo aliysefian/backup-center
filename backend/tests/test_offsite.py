@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+from datetime import timedelta
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -32,7 +33,9 @@ def test_streaming_encryption_roundtrip_and_tamper():
 
 
 def test_endpoint_and_key_validation(monkeypatch):
-    from backup_center.storage.s3 import endpoint_url
+    from botocore.exceptions import ClientError
+
+    from backup_center.storage.s3 import _status, endpoint_url
 
     monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("169.254.169.254", 443))])
     with pytest.raises(ValueError, match="private"):
@@ -44,6 +47,9 @@ def test_endpoint_and_key_validation(monkeypatch):
     repo = StorageRepository(prefix="backup-center", name="test", provider="s3", bucket="bucket")
     with pytest.raises(ValueError):
         object_root(repo, "../escape", "snapshot")
+    assert _status(ClientError({"Error": {"Code": "AccessDenied"}}, "GetBucketVersioning")) == "permission_denied"
+    assert _status(ClientError({"Error": {"Code": "NotImplemented"}}, "GetObjectLockConfiguration")) == "unsupported"
+    assert _status(ClientError({"Error": {"Code": "NoSuchLifecycleConfiguration"}}, "GetBucketLifecycleConfiguration")) == "requires_configuration"
 
 
 class MemoryS3:
@@ -138,7 +144,15 @@ def test_replication_and_catalog_free_recovery(env, source, monkeypatch):
     report = cloud_recovery.recover(recovery_id, st)
     assert report["files"] == 1
     assert (st.recovery_dir / recovery_id / "media" / "image.bin").read_bytes() == media
+    with session_scope() as s:
+        check = CloudRecoveryJob(repository_id=repo_id, snapshot_id=snap_id, state="RUNNING", kind="VERIFY")
+        s.add(check)
+        s.flush()
+        check_id = check.id
+    assert cloud_recovery.verify_remote(check_id, st)["verified_bytes"] == len(media)
     MemoryS3.objects[result["artifacts"][0]["key"]] = b"corrupt"
+    with pytest.raises(ValueError):
+        cloud_recovery.verify_remote(check_id, st)
     with session_scope() as s:
         recovery = CloudRecoveryJob(repository_id=repo_id, snapshot_id=snap_id, state="RUNNING")
         s.add(recovery)
@@ -218,8 +232,8 @@ def test_additive_migration_preserves_historical_snapshots(tmp_path, monkeypatch
     from alembic import command
     from alembic.config import Config
 
-    from backup_center.services.bootstrap import migrations_dir
     from backup_center.core.config import reset_settings_cache
+    from backup_center.services.bootstrap import migrations_dir
 
     monkeypatch.setenv("BC_DATA_DIR", str(tmp_path))
     reset_settings_cache()
@@ -234,5 +248,30 @@ def test_additive_migration_preserves_historical_snapshots(tmp_path, monkeypatch
     command.upgrade(cfg, "head")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT id,logical_size FROM snapshots WHERE id='historical-id'").fetchone() == ("historical-id", 47)
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
     reset_settings_cache()
+
+
+def test_periodic_remote_checks_are_durable_and_not_duplicated(env, source):
+    from sqlalchemy import select
+
+    from backup_center.models import CloudRecoveryJob
+    from backup_center.scheduler.service import Scheduler
+
+    with session_scope() as s:
+        repo = StorageRepository(name="periodic", provider="aws", bucket="periodic-bucket", region="us-east-1",
+                                 enabled=True, assignments={source.id: ["*"]})
+        snap = Snapshot(source_id=source.id, job_id="old-complete", created_at=utcnow() - timedelta(days=40),
+                        storage_mode="filesystem", verified_path="old", logical_size=1)
+        s.add_all((repo, snap))
+        s.flush()
+        s.add(ReplicationJob(repository_id=repo.id, snapshot_id=snap.id, state="COMPLETED",
+                             finished_at=utcnow() - timedelta(days=40)))
+        repo_id = repo.id
+    scheduler = Scheduler()
+    scheduler.maintenance()
+    scheduler.maintenance()
+    with session_scope() as s:
+        checks = s.scalars(select(CloudRecoveryJob).where(CloudRecoveryJob.repository_id == repo_id)).all()
+        assert {j.kind for j in checks} == {"VERIFY", "RECOVER"}
+        assert len(checks) == 2
