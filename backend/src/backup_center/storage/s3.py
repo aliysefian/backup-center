@@ -155,6 +155,26 @@ class S3StorageProvider:
         )
         self.client = session.client("s3", endpoint_url=url, config=Config(signature_version="s3v4", s3={"addressing_style": repo.addressing_style},
             connect_timeout=10, read_timeout=60, retries={"mode": "standard", "max_attempts": 4}))
+        if url:
+            self.client.meta.events.register("before-send.s3", self._guard_request)
+
+    def _guard_request(self, request, **_kwargs) -> None:  # noqa: ANN001
+        """Reject redirects and host changes, and recheck DNS on each SDK request."""
+        expected = urlsplit(self.repo.endpoint or "")
+        actual = urlsplit(request.url)
+        host = (actual.hostname or "").lower()
+        allowed = {expected.hostname, f"{self.repo.bucket}.{expected.hostname}"}
+        if actual.scheme != "https" or host not in allowed or actual.port != expected.port:
+            raise ValueError("S3 request escaped configured endpoint")
+        # Virtual-host addressing uses bucket.endpoint; it must meet the same
+        # private-address policy as the configured origin.
+        permitted = {h.strip().lower() for h in self.settings.s3_allowed_endpoints.split(",") if h.strip()}
+        try:
+            addresses = {ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(host, actual.port or 443, type=socket.SOCK_STREAM)}
+        except socket.gaierror as e:
+            raise ValueError("S3 request hostname cannot be resolved") from e
+        if not addresses or (any(not address.is_global for address in addresses) and f"private:{expected.hostname}" not in permitted):
+            raise ValueError("S3 request resolved to an unauthorized private address")
 
     def capabilities(self) -> dict:
         self.client.head_bucket(Bucket=self.repo.bucket)

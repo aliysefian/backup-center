@@ -90,7 +90,7 @@ def recover(job_id: str, st: Settings) -> dict:
                 raise ValueError("invalid remote artifact path")
             if artifact["sha256"] != by_path[path]["destination_sha256"] or artifact["size"] != by_path[path]["size_bytes"]:
                 raise ValueError("artifact differs from signed manifest")
-            object_key = f"{root}/artifacts/{path}.bcenc"
+            object_key = f"{root}/artifacts/{path}.{artifact['upload_id']}.{artifact['attempt']}.bcenc"
             if artifact["key"] != object_key:
                 raise ValueError("unexpected object key in remote catalog")
             dest = safe_join(scratch, path)
@@ -138,7 +138,7 @@ def verify_remote(job_id: str, st: Settings) -> dict:
     key = offsite_key(st)
     checked = 0
     for artifact in point["artifacts"]:
-        object_key = f"{root}/artifacts/{artifact['path']}.bcenc"
+        object_key = f"{root}/artifacts/{artifact['path']}.{artifact['upload_id']}.{artifact['attempt']}.bcenc"
         if object_key != artifact["key"]:
             raise ValueError("invalid remote object key")
         with provider.get(object_key, artifact.get("version_id")) as body:

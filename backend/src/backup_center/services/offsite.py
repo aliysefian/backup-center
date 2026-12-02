@@ -162,7 +162,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
         snap = s.get(Snapshot, j.snapshot_id)
         if not repo or not repo.enabled or not snap or snap.status == "expired":
             raise ValueError("repository disabled or local snapshot unavailable")
-        repo_id, snap_id = repo.id, snap.id
+        repo_id, snap_id, attempt = repo.id, snap.id, j.attempts
     provider = S3StorageProvider(repo, st)
     key = offsite_key(st)
     root = object_root(repo, installation_id(st), snap_id)
@@ -205,7 +205,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
         path = f["path"]
         if path.startswith("/") or any(p in ("", ".", "..") for p in path.split("/")):
             raise ValueError("unsafe snapshot file path")
-        object_key = f"{root}/artifacts/{path}.bcenc"
+        object_key = f"{root}/artifacts/{path}.{job_id}.{attempt}.bcenc"
         reader = EncryptReader(_chunks(snap, path, st), key, object_key, lambda: _cancelled(job_id, owner))
         info = provider.upload(object_key, reader)
         expected = f.get("destination_sha256")
@@ -221,6 +221,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
             raise ValueError("remote artifact has no verified object retention")
         artifacts.append({"path": path, "resource": f["resource"], "size": actual_size, "sha256": plain_hash,
                           "encrypted_sha256": cipher_hash, "key": object_key, "version_id": info["version_id"],
+                          "upload_id": job_id, "attempt": attempt,
                           "lock_mode": info["lock_mode"], "retain_until": info["retain_until"].isoformat() if info["retain_until"] else None})
         with session_scope() as s:
             current = s.get(ReplicationJob, job_id)
@@ -243,6 +244,8 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
                 raise ValueError("remote metadata read-back mismatch")
         if repo.require_immutability and not _protected(info):
             raise ValueError("remote metadata is not retention-protected")
+    if _cancelled(job_id, owner):
+        raise InterruptedError("replication lease lost before completing remote recovery point")
     # The complete marker is last. Never list uncommitted artifacts as recovery points.
     completed = {"version": 1, "installation_id": installation_id(st), "repository_id": repo_id, "snapshot_id": snap_id,
                  "source_id": snap.source_id, "job_id": snap.job_id, "created_at": snap.created_at.isoformat(),

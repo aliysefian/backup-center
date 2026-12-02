@@ -52,6 +52,24 @@ def test_endpoint_and_key_validation(monkeypatch):
     assert _status(ClientError({"Error": {"Code": "NoSuchLifecycleConfiguration"}}, "GetBucketLifecycleConfiguration")) == "requires_configuration"
 
 
+def test_custom_s3_request_guard(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from backup_center.storage.s3 import S3StorageProvider
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("8.8.8.8", 443))])
+    repo = StorageRepository(provider="s3", bucket="test-bucket", endpoint="https://storage.example", region="us-east-1")
+    provider = S3StorageProvider(repo, env.model_copy(update={"s3_allowed_endpoints": "storage.example"}))
+    provider._guard_request(SimpleNamespace(url="https://test-bucket.storage.example/path"))
+    with pytest.raises(ValueError, match="escaped"):
+        provider._guard_request(SimpleNamespace(url="https://metadata.internal/path"))
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("169.254.169.254", 443))])
+    with pytest.raises(ValueError, match="private"):
+        provider._guard_request(SimpleNamespace(url="https://storage.example/path"))
+
+
 class MemoryS3:
     objects: dict[str, bytes] = {}
 
@@ -119,6 +137,7 @@ def test_replication_and_catalog_free_recovery(env, source, monkeypatch):
         j.lease_owner = "tester"
         j.state = "UPLOADING"
     result = offsite.replicate(job_id, "tester", st)
+    assert f".{job_id}.0.bcenc" in result["artifacts"][0]["key"]
     offsite.finish(job_id, "tester", result=result, st=st)
     with session_scope() as s:
         repository = s.get(StorageRepository, repo_id)
