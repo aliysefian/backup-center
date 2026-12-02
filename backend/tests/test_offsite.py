@@ -1,0 +1,238 @@
+"""Remote recovery checks use an in-memory object store; live providers are opt-in."""
+
+import hashlib
+import io
+
+import pytest
+from cryptography.exceptions import InvalidTag
+
+from backup_center.core.db import session_scope
+from backup_center.models import ReplicationJob, Snapshot, StorageRepository
+from backup_center.models.base import utcnow
+from backup_center.services import cloud_recovery, offsite
+from backup_center.storage.s3 import EncryptReader, decrypt_stream, object_root
+from backup_center.verification.manifest import write_manifest
+
+
+def test_streaming_encryption_roundtrip_and_tamper():
+    key = b"z" * 32
+    original = b"bytes\x00" * 200_000
+    reader = EncryptReader(iter((original[:123], original[123:])), key, "artifact")
+    encrypted = b"".join(iter(lambda: reader.read(701), b""))
+    output = io.BytesIO()
+    plain, cipher, size = decrypt_stream(io.BytesIO(encrypted), key, "artifact", output.write)
+    assert output.getvalue() == original
+    assert (plain, cipher, size) == (hashlib.sha256(original).hexdigest(), hashlib.sha256(encrypted).hexdigest(), len(original))
+    tampered = bytearray(encrypted)
+    tampered[50] ^= 1
+    with pytest.raises(InvalidTag):
+        decrypt_stream(io.BytesIO(tampered), key, "artifact")
+    with pytest.raises(InvalidTag):
+        decrypt_stream(io.BytesIO(encrypted), key, "different artifact")
+
+
+def test_endpoint_and_key_validation(monkeypatch):
+    from backup_center.storage.s3 import endpoint_url
+
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("169.254.169.254", 443))])
+    with pytest.raises(ValueError, match="private"):
+        endpoint_url("https://metadata.example", "metadata.example")
+    with pytest.raises(ValueError):
+        endpoint_url("http://storage.example", "storage.example")
+    with pytest.raises(ValueError):
+        endpoint_url("https://storage.example@metadata.example", "metadata.example")
+    repo = StorageRepository(prefix="backup-center", name="test", provider="s3", bucket="bucket")
+    with pytest.raises(ValueError):
+        object_root(repo, "../escape", "snapshot")
+
+
+class MemoryS3:
+    objects: dict[str, bytes] = {}
+
+    def __init__(self, repo, settings):
+        self.repo = repo
+
+    def capabilities(self):
+        return {"object_lock": "requires_configuration", "versioning": "requires_configuration"}
+
+    def head(self, key, version=None):
+        return {"bytes": len(self.objects[key]), "version_id": None, "lock_mode": None, "retain_until": None}
+
+    def upload(self, key, reader):
+        self.objects[key] = b"".join(iter(lambda: reader.read(8192), b""))
+        return self.head(key)
+
+    def put(self, key, payload):
+        self.objects[key] = payload
+        return self.head(key)
+
+    def get(self, key, version=None):
+        if key not in self.objects:
+            from botocore.exceptions import ClientError
+
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        return io.BytesIO(self.objects[key])
+
+    def list(self, prefix):
+        return ({"Key": k} for k in self.objects if k.startswith(prefix))
+
+
+def test_replication_and_catalog_free_recovery(env, source, monkeypatch):
+    from backup_center.core.config import get_settings
+
+    keyfile = env.data_dir / "offsite-key"
+    keyfile.write_text((b"x" * 32).hex())
+    monkeypatch.setenv("BC_OFFSITE_KEY_FILE", str(keyfile))
+    from backup_center.core import config
+
+    config.reset_settings_cache()
+    st = get_settings()
+    MemoryS3.objects = {}
+    monkeypatch.setattr(offsite, "S3StorageProvider", MemoryS3)
+    monkeypatch.setattr(cloud_recovery, "S3StorageProvider", MemoryS3)
+    media = b"representative media contents" * 100
+    digest = hashlib.sha256(media).hexdigest()
+    snap = Snapshot(source_id=source.id, job_id="job-001", created_at=utcnow(), storage_mode="filesystem",
+                    verified_path=f"{source.id}/2026/12/02/test", logical_size=len(media))
+    d = st.verified_dir / snap.verified_path
+    (d / "media").mkdir(parents=True)
+    (d / "media" / "image.bin").write_bytes(media)
+    write_manifest(d, {"job_id": snap.job_id, "source_id": source.id, "files": [
+        {"path": "media/image.bin", "resource": "media", "size_bytes": len(media), "destination_sha256": digest}]})
+    with session_scope() as s:
+        s.add(snap)
+        repo = StorageRepository(name="Test cloud", provider="aws", bucket="offsite-bucket", region="us-east-1",
+                                 enabled=True, assignments={source.id: ["*"]})
+        s.add(repo)
+        s.flush()
+        ids = offsite.enqueue_snapshot(s, snap)
+        assert len(ids) == 1 and not offsite.enqueue_snapshot(s, snap)
+        job_id, repo_id, snap_id = ids[0], repo.id, snap.id
+    with session_scope() as s:
+        j = s.get(ReplicationJob, job_id)
+        j.lease_owner = "tester"
+        j.state = "UPLOADING"
+    result = offsite.replicate(job_id, "tester", st)
+    offsite.finish(job_id, "tester", result=result, st=st)
+    with session_scope() as s:
+        repository = s.get(StorageRepository, repo_id)
+        assert len(offsite.remote_points(repository, st)) == 1
+        assert s.get(ReplicationJob, job_id).state == "COMPLETED"
+    # Local catalog and local snapshot data are absent. Discovery uses only S3.
+    import shutil
+
+    shutil.rmtree(d)
+    with session_scope() as s:
+        s.delete(s.get(ReplicationJob, job_id))
+        s.flush()
+        s.delete(s.get(Snapshot, snap_id))
+    with session_scope() as s:
+        repository = s.get(StorageRepository, repo_id)
+        assert offsite.remote_points(repository, st)[0]["snapshot_id"] == snap_id
+        from backup_center.models import CloudRecoveryJob
+
+        recovery = CloudRecoveryJob(repository_id=repo_id, snapshot_id=snap_id, state="RUNNING")
+        s.add(recovery)
+        s.flush()
+        recovery_id = recovery.id
+    report = cloud_recovery.recover(recovery_id, st)
+    assert report["files"] == 1
+    assert (st.recovery_dir / recovery_id / "media" / "image.bin").read_bytes() == media
+    MemoryS3.objects[result["artifacts"][0]["key"]] = b"corrupt"
+    with session_scope() as s:
+        recovery = CloudRecoveryJob(repository_id=repo_id, snapshot_id=snap_id, state="RUNNING")
+        s.add(recovery)
+        s.flush()
+        corrupt_id = recovery.id
+    with pytest.raises(ValueError):
+        cloud_recovery.recover(corrupt_id, st)
+
+
+def test_sdk_multipart_upload_and_streaming_readback(env, monkeypatch):
+    import boto3
+    from moto import mock_aws
+
+    from backup_center.storage.s3 import S3StorageProvider
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    repo = StorageRepository(name="sdk test", provider="aws", bucket="moto-test-bucket", region="us-east-1")
+    contents = b"x" * (9 * 1024 * 1024)
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket=repo.bucket)
+        storage = S3StorageProvider(repo, env)
+        key = b"k" * 32
+        reader = EncryptReader((contents[i:i + 1024 * 1024] for i in range(0, len(contents), 1024 * 1024)), key, "test/key")
+        info = storage.upload("test/key", reader)
+        assert info["bytes"] == len(contents) + 35
+        with storage.get("test/key") as stream:
+            digest, _, count = decrypt_stream(stream, key, "test/key")
+        assert digest == hashlib.sha256(contents).hexdigest()
+        assert count == len(contents)
+        assert storage.capabilities()["object_lock"] != "supported"
+
+
+def test_repository_api_roles_and_redacted_credentials(client, source):
+    from conftest import login
+
+    payload = {"name": "Account A", "provider": "aws", "bucket": "private-backup-bucket", "region": "us-east-1",
+               "access_key_id": "sensitive-access", "secret_access_key": "sensitive-secret", "assignments": {source.id: ["*"]}}
+    viewer = login(client, "viewer")
+    assert client.post("/api/v1/offsite/repositories", json=payload, headers=viewer).status_code == 403
+    admin = login(client, "admin")
+    response = client.post("/api/v1/offsite/repositories", json=payload, headers=admin)
+    assert response.status_code == 201, response.text
+    repo_id = response.json()["id"]
+    assert response.json()["credentials_present"] is True
+    listed = client.get("/api/v1/offsite/repositories").text
+    assert "sensitive-access" not in listed and "sensitive-secret" not in listed
+    assert client.post("/api/v1/offsite/repositories", json=payload, headers=admin).status_code == 409
+    assert client.patch(f"/api/v1/offsite/repositories/{repo_id}", json={"enabled": True}, headers=admin).status_code == 200
+
+
+def test_queue_claim_and_retention_guard(env, source):
+    from backup_center.services.retention import _active_protect
+
+    with session_scope() as s:
+        repository = StorageRepository(name="future offsite", provider="aws", bucket="future-bucket", region="us-east-1",
+                                       enabled=True, assignments={source.id: ["*"]})
+        s.add(repository)
+        s.flush()
+        snapshot = Snapshot(source_id=source.id, job_id="job-after-repo", created_at=utcnow(), storage_mode="filesystem",
+                            verified_path="future/test", logical_size=1)
+        s.add(snapshot)
+        s.flush()
+        assert snapshot.id in _active_protect(s, source.id)  # publication-to-enqueue gap
+        ids = offsite.enqueue_snapshot(s, snapshot)
+        snapshot_id = snapshot.id
+    assert offsite.claim("worker-one", env) == ids[0]
+    assert offsite.claim("worker-two", env) is None
+    with session_scope() as s:
+        assert snapshot_id in _active_protect(s, source.id)
+
+
+def test_additive_migration_preserves_historical_snapshots(tmp_path, monkeypatch):
+    import sqlite3
+
+    from alembic import command
+    from alembic.config import Config
+
+    from backup_center.services.bootstrap import migrations_dir
+    from backup_center.core.config import reset_settings_cache
+
+    monkeypatch.setenv("BC_DATA_DIR", str(tmp_path))
+    reset_settings_cache()
+    path = tmp_path / "metadata.db"
+    cfg = Config()
+    cfg.set_main_option("script_location", str(migrations_dir()))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{path}")
+    command.upgrade(cfg, "0002")
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO snapshots (id,source_id,job_id,created_at,storage_mode,verified_path,logical_size,file_count,pinned,status,consistency_mode,verification,config_revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("historical-id", "old-source", "historical-job", "2026-01-01", "filesystem", "old/path", 47, 1, 0, "verified", "best_effort", "{}", 1))
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT id,logical_size FROM snapshots WHERE id='historical-id'").fetchone() == ("historical-id", 47)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
+    reset_settings_cache()

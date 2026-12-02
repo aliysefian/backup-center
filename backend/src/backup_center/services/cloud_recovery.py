@@ -1,0 +1,120 @@
+"""Cloud-only recovery: a local catalog is not needed to find signed remote points."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tempfile
+from datetime import timedelta
+from pathlib import Path
+
+from sqlalchemy import select, update
+
+from ..core.config import DatabaseConfig, Settings
+from ..core.db import session_scope
+from ..core.paths import safe_join
+from ..models import CloudRecoveryJob, StorageRepository
+from ..models.base import utcnow
+from ..recovery.restore_test import run_restore_test
+from ..storage.s3 import S3StorageProvider, decrypt_stream, object_root
+from .offsite import offsite_key, remote_points
+
+
+def claim(owner: str, st: Settings) -> str | None:
+    with session_scope() as s:
+        now = utcnow()
+        s.execute(update(CloudRecoveryJob).where(CloudRecoveryJob.state == "RUNNING", CloudRecoveryJob.lease_expires_at < now)
+            .values(state="QUEUED", lease_owner=None, lease_expires_at=None))
+        for jid in s.scalars(select(CloudRecoveryJob.id).where(CloudRecoveryJob.state == "QUEUED").order_by(CloudRecoveryJob.created_at).limit(10)):
+            result = s.execute(update(CloudRecoveryJob).where(CloudRecoveryJob.id == jid, CloudRecoveryJob.state == "QUEUED",
+                CloudRecoveryJob.lease_owner.is_(None)).values(state="RUNNING", lease_owner=owner,
+                lease_expires_at=now + timedelta(seconds=st.lease_seconds), started_at=now))
+            if result.rowcount:
+                return jid
+        return None
+
+
+def heartbeat(job_id: str, owner: str, st: Settings) -> None:
+    with session_scope() as s:
+        job = s.get(CloudRecoveryJob, job_id)
+        if job and job.lease_owner == owner and job.state == "RUNNING":
+            job.lease_expires_at = utcnow() + timedelta(seconds=st.lease_seconds)
+
+
+def finish(job_id: str, owner: str, result: dict | None = None, error: Exception | None = None) -> None:
+    with session_scope() as s:
+        job = s.get(CloudRecoveryJob, job_id)
+        if not job or job.lease_owner != owner:
+            return
+        job.lease_owner, job.lease_expires_at, job.finished_at = None, None, utcnow()
+        job.state, job.result, job.error = ("COMPLETED", result, None) if result else ("FAILED", None, type(error).__name__ if error else "interrupted")
+
+
+def recover(job_id: str, st: Settings) -> dict:
+    with session_scope() as s:
+        job = s.get(CloudRecoveryJob, job_id)
+        if not job or job.state != "RUNNING":
+            raise RuntimeError("recovery job is not running")
+        repo = s.get(StorageRepository, job.repository_id)
+        if not repo:
+            raise ValueError("repository not found")
+        snap_id = job.snapshot_id
+    point = next((p for p in remote_points(repo, st) if p["snapshot_id"] == snap_id), None)
+    if point is None:
+        raise ValueError("no complete, signed remote recovery point")
+    provider = S3StorageProvider(repo, st)
+    root = object_root(repo, point["installation_id"], snap_id)
+    key = offsite_key(st)
+    with provider.get(f"{root}/manifest.json") as stream:
+        manifest_bytes = stream.read(32 * 1024 * 1024 + 1)
+    if len(manifest_bytes) > 32 * 1024 * 1024 or hashlib.sha256(manifest_bytes).hexdigest() != point["manifest_sha256"]:
+        raise ValueError("remote manifest differs from signed completion")
+    manifest = json.loads(manifest_bytes)
+    if manifest.get("job_id") != point["job_id"] or manifest.get("source_id") != point["source_id"]:
+        raise ValueError("remote manifest identity mismatch")
+    by_path = {f["path"]: f for f in manifest["files"]}
+    if len(by_path) != len(manifest["files"]):
+        raise ValueError("duplicate paths in remote manifest")
+    scratch_root = st.recovery_dir / ".scratch"
+    scratch_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="cloud-", dir=scratch_root))
+    destination = st.recovery_dir / job_id
+    if destination.exists():
+        shutil.rmtree(scratch)
+        raise ValueError("recovery destination already exists; inspect it before retrying")
+    try:
+        for artifact in point["artifacts"]:
+            path = artifact["path"]
+            if path not in by_path or path.startswith("/") or "\\" in path or any(p in ("", ".", "..") for p in path.split("/")):
+                raise ValueError("invalid remote artifact path")
+            if artifact["sha256"] != by_path[path]["destination_sha256"] or artifact["size"] != by_path[path]["size_bytes"]:
+                raise ValueError("artifact differs from signed manifest")
+            object_key = f"{root}/artifacts/{path}.bcenc"
+            if artifact["key"] != object_key:
+                raise ValueError("unexpected object key in remote catalog")
+            dest = safe_join(scratch, path)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with provider.get(object_key, artifact.get("version_id")) as stream, dest.open("xb") as output:
+                digest, encrypted_digest, count = decrypt_stream(stream, key, object_key, output.write)
+            if digest != artifact["sha256"] or encrypted_digest != artifact["encrypted_sha256"] or count != artifact["size"]:
+                raise ValueError("downloaded artifact failed checksum verification")
+        (scratch / "manifest.json").write_bytes(manifest_bytes)
+        with provider.get(f"{root}/manifest.sig") as stream:
+            (scratch / "manifest.sig").write_bytes(stream.read(1024))
+        restore_results = []
+        for artifact in point["artifacts"]:
+            if not artifact["path"].startswith("databases/") or not artifact["path"].endswith(".dump"):
+                continue
+            name = artifact["resource"]
+            restored = run_restore_test(st, job_id, DatabaseConfig(name=name), safe_join(scratch, artifact["path"]), {}, {})
+            restore_results.append(restored)
+        report = {"snapshot_id": snap_id, "repository_id": repo.id, "source_id": point["source_id"],
+                  "files": len(point["artifacts"]), "verified_at": utcnow().isoformat(), "restore_tests": restore_results,
+                  "destination": str(destination), "production_writes": False}
+        (scratch / "RECOVERY-REPORT.json").write_text(json.dumps(report, indent=2))
+        scratch.rename(destination)
+        return report
+    finally:
+        if scratch.exists():
+            shutil.rmtree(scratch)

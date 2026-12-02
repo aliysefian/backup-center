@@ -11,7 +11,7 @@ from sqlalchemy import select
 from ..core.config import RetentionConfig, Settings, SourceConfig
 from ..core.db import session_scope
 from ..core.paths import is_within
-from ..models import AuditLog, Job, Snapshot, Source
+from ..models import AuditLog, Job, ReplicationJob, Snapshot, Source, StorageRepository
 from ..models.base import utcnow
 from ..storage.layout import dir_size
 from ..storage.restic import Restic
@@ -31,6 +31,18 @@ def _active_protect(s, source_id: str) -> set[str]:  # noqa: ANN001
     for j in s.scalars(select(Job).where(Job.source_id == source_id, Job.state.in_(ACTIVE_STATES), Job.kind.in_(("export", "verify", "restore_test")))):
         if sid := (j.params or {}).get("snapshot_id"):
             ids.add(sid)
+    # Keep local data until every requested cloud copy completes. Failed jobs
+    # stay protected so operators can retry them.
+    ids.update(s.scalars(select(ReplicationJob.snapshot_id).join(Snapshot, Snapshot.id == ReplicationJob.snapshot_id).where(
+        Snapshot.source_id == source_id, ReplicationJob.state.not_in(("COMPLETED", "CANCELLED")))))
+    # Also guard the narrow window between local publication and queue creation,
+    # including a transient failure to enqueue after the local backup succeeded.
+    repositories = s.scalars(select(StorageRepository).where(StorageRepository.enabled.is_(True))).all()
+    for snap in s.scalars(select(Snapshot).where(Snapshot.source_id == source_id, Snapshot.status != "expired")):
+        for repository in repositories:
+            if snap.created_at >= repository.created_at and (repository.assignments or {}).get(source_id) and not s.scalar(select(ReplicationJob.id).where(
+                ReplicationJob.snapshot_id == snap.id, ReplicationJob.repository_id == repository.id)):
+                ids.add(snap.id)
     return ids
 
 

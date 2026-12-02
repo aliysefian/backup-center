@@ -16,10 +16,11 @@ from sqlalchemy import select
 from ..backup.pipeline import IntegrityFailure, PermanentFailure, TransientFailure, execute_backup, quarantine
 from ..core.config import SourceConfig, get_settings
 from ..core.db import session_scope
-from ..models import Heartbeat, Job, Source, SourceRevision
+from ..models import Heartbeat, Job, ReplicationJob, Snapshot, Source, SourceRevision
 from ..models.base import utcnow
 from ..monitoring import notify
 from ..providers.proc import Cancelled, CommandError
+from ..services import cloud_recovery, offsite
 from ..services import jobs as jobsvc
 from ..storage.layout import StorageError
 from .context import JobCancelled, JobContext
@@ -35,6 +36,9 @@ class Worker:
         self.stop = threading.Event()
         self.current: JobContext | None = None
         self._hb: threading.Thread | None = None
+        self._rep: threading.Thread | None = None
+        self.replication_job: str | None = None
+        self.cloud_recovery_job: str | None = None
 
     # ---------------------------------------------------------------------------------------------------
     def _heartbeat_loop(self) -> None:
@@ -51,6 +55,10 @@ class Worker:
                 if ctx and not jobsvc.heartbeat(ctx.job_id, self.owner):
                     log.error("lease lost for job %s", ctx.job_id)
                     ctx.lost_lease = True
+                if self.replication_job:
+                    offsite.heartbeat(self.replication_job, self.owner, self.settings)
+                if self.cloud_recovery_job:
+                    cloud_recovery.heartbeat(self.cloud_recovery_job, self.owner, self.settings)
             except Exception:  # noqa: BLE001
                 log.exception("heartbeat failed")
 
@@ -68,6 +76,8 @@ class Worker:
         self.install_signals()
         self._hb = threading.Thread(target=self._heartbeat_loop, daemon=True)
         self._hb.start()
+        self._rep = threading.Thread(target=self._replication_loop, daemon=True)
+        self._rep.start()
         log.info("worker %s started", self.owner)
         while not self.stop.is_set():
             try:
@@ -80,6 +90,43 @@ class Worker:
                 log.exception("worker loop error")
             self.stop.wait(2.0)
         log.info("worker stopped")
+
+    def _replication_loop(self) -> None:
+        while not self.stop.is_set():
+            try:
+                recovery_id = cloud_recovery.claim(self.owner, self.settings)
+                if recovery_id:
+                    self.cloud_recovery_job = recovery_id
+                    try:
+                        report = cloud_recovery.recover(recovery_id, self.settings)
+                        cloud_recovery.finish(recovery_id, self.owner, result=report)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("cloud recovery %s failed: %s", recovery_id, type(e).__name__)
+                        cloud_recovery.finish(recovery_id, self.owner, error=e)
+                        notify.notify("offsite_recovery_failed", "Cloud recovery failed", f"Recovery job {recovery_id} failed: {type(e).__name__}", dedup_key=f"offsite_recovery_failed:{recovery_id}")
+                    finally:
+                        self.cloud_recovery_job = None
+                    continue
+                jid = offsite.claim(self.owner, self.settings)
+                if jid:
+                    self.replication_job = jid
+                    try:
+                        result = offsite.replicate(jid, self.owner, self.settings)
+                        offsite.finish(jid, self.owner, result=result, st=self.settings)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("offsite replication %s failed: %s", jid, type(e).__name__)
+                        offsite.finish(jid, self.owner, error=e, st=self.settings)
+                        with session_scope() as s:
+                            rep = s.get(ReplicationJob, jid)
+                            failed = (rep.repository_id, rep.snapshot_id, rep.error) if rep and rep.state == "FAILED" else None
+                        if failed:
+                            notify.notify("offsite_replication_failed", "Offsite replication failed", f"Repository {failed[0]}, snapshot {failed[1]}: {failed[2]}", dedup_key=f"offsite_replication_failed:{jid}")
+                    finally:
+                        self.replication_job = None
+                    continue
+            except Exception:  # noqa: BLE001
+                log.exception("replication queue error")
+            self.stop.wait(2.0)
 
     # ---------------------------------------------------------------------------------------------------
     def run_one(self) -> bool:
@@ -150,6 +197,15 @@ class Worker:
             kind, src_id, size = job.kind, job.source_id, job.size_bytes
         ctx.log("INFO", f"job finished: {final}")
         if kind == "backup":
+            try:
+                with session_scope() as s:
+                    finished = s.get(Job, ctx.job_id)
+                    if finished and finished.snapshot_id:
+                        snap = s.get(Snapshot, finished.snapshot_id)
+                        if snap:
+                            offsite.enqueue_snapshot(s, snap)
+            except Exception:  # noqa: BLE001
+                log.exception("could not enqueue cloud copies for snapshot from job %s", ctx.job_id)
             with session_scope() as s:
                 src = s.get(Source, src_id)
                 if src:

@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from .. import __version__
 from ..core.config import get_settings
 from ..core.logging import correlation_id, setup_logging
-from .routes import auth, jobs, ops, snapshots, sources
+from .routes import auth, jobs, offsite, ops, snapshots, sources
 
 log = logging.getLogger("api")
 
@@ -58,7 +58,7 @@ def create_app() -> FastAPI:
         return err(500, "internal_error", "internal server error")
 
     prefix = "/api/v1"
-    for r in (auth.router, sources.router, jobs.router, snapshots.router, ops.router):
+    for r in (auth.router, sources.router, jobs.router, snapshots.router, offsite.router, ops.router):
         app.include_router(r, prefix=prefix)
     get_settings()
     return app
