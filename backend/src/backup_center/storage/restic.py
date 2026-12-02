@@ -107,10 +107,15 @@ class Restic:
         """Stream one file out of a snapshot (used for downloads)."""
         env = {"PATH": os.environ.get("PATH", ""), **self.env}
         p = subprocess.Popen(["restic", "dump", "--no-lock", snap_id, abs_path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)  # noqa: S603
+        exhausted = False
         try:
             assert p.stdout
             while chunk := p.stdout.read(1024 * 1024):
                 yield chunk
+            exhausted = True
         finally:
-            p.terminate()
-            p.wait()
+            if not exhausted and p.poll() is None:
+                p.terminate()
+            result = p.wait()
+        if result != 0:
+            raise RuntimeError(f"restic dump failed (exit {result})")

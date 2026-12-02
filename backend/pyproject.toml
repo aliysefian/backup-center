@@ -19,6 +19,8 @@ dependencies = [
   "PyYAML==6.0.4",
   "httpx==0.29.0",
   "psycopg[binary]==3.3.9",
+  "boto3==1.44.17",
+  "cryptography==46.0.7",
   "python-multipart==0.0.34",
 ]
 

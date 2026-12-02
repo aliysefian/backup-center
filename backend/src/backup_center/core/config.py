@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     storage_mode: Literal["restic", "filesystem"] = "restic"
     restic_password_file: Path = Path("/run/secrets/restic_password")
     signing_key_file: Path = Path("/run/secrets/manifest_signing_key")
+    offsite_key_file: Path = Path("/run/secrets/offsite_key")
+    s3_allowed_endpoints: str = ""  # comma-separated hostnames explicitly approved for custom endpoints
     config_file: Path = Path("/app/config/backup.yaml")
     secrets_dir: Path = Path("/run/secrets")
 

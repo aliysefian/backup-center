@@ -42,6 +42,13 @@ S="$ROOT_DIR/secrets"; mkdir -p "$S/sources"; chmod 700 "$S" "$S/sources"
 gen() { [ -s "$S/$1" ] || { head -c 48 /dev/urandom | base64 | tr -d '\n=+/' | head -c 48 > "$S/$1"; chmod 600 "$S/$1"; echo "generated secrets/$1"; NEW_SECRET=1; }; }
 NEW_SECRET=0
 gen restic_password; gen manifest_signing_key; gen restore_db_password
+# Independent offsite encryption key; existing installs receive one on the next init run.
+if [ ! -s "$S/offsite_key" ]; then
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$S/offsite_key"
+  chmod 600 "$S/offsite_key"
+  echo "generated secrets/offsite_key"
+  NEW_SECRET=1
+fi
 [ "$(id -u)" = "0" ] && chown -R "$WANT_UID:$WANT_GID" "$S"
 
 # persist uid/gid in .env
@@ -56,7 +63,7 @@ cat <<MSG
 
 *** IMPORTANT ***
 secrets/restic_password encrypts your backup repositories. If it is lost the backups are UNRECOVERABLE.
-Store a copy of secrets/restic_password and secrets/manifest_signing_key in a password manager or safe,
+Store a copy of secrets/restic_password, secrets/manifest_signing_key, and secrets/offsite_key in a password manager or safe,
 separate from this server (see docs/DISASTER_RECOVERY.md).
 MSG
 fi

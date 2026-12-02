@@ -19,6 +19,7 @@ x-common-env: &common-env
   BC_RETRY_ATTEMPTS: ${BACKUP_RETRY_ATTEMPTS:-3}
   BC_RESTORE_TEST_ENABLED: ${RESTORE_TEST_ENABLED:-true}
   BC_STORAGE_MODE: ${STORAGE_MODE:-restic}
+  BC_S3_ALLOWED_ENDPOINTS: ${S3_ALLOWED_ENDPOINTS:-}
   BC_HOST_BACKUP_ROOT: ${BACKUP_ROOT:?set BACKUP_ROOT in .env}
   BC_COOKIE_SECURE: ${COOKIE_SECURE:-false}
   BC_DEMO_MODE: "false"
@@ -60,7 +61,7 @@ services:
     command: ["backup-center", "serve", "--host", "0.0.0.0", "--port", "8000"]
     environment: *common-env
     networks: [appnet, egress]   # egress only for the host-key discovery helper (ssh-keyscan)
-    secrets: [restic_password, manifest_signing_key]
+    secrets: [restic_password, manifest_signing_key, offsite_key]
     volumes:
       - ${BACKUP_ROOT}/data:/app/data
       - ${BACKUP_ROOT}/verified:/backups/verified:ro        # browse manifests/reports, serve downloads
@@ -86,7 +87,7 @@ services:
     command: ["backup-center", "worker"]
     environment: *common-env
     networks: [egress, restorenet, core]
-    secrets: [restic_password, manifest_signing_key, restore_db_password]
+    secrets: [restic_password, manifest_signing_key, restore_db_password, offsite_key]
     volumes:
       - ${BACKUP_ROOT}/data:/app/data
       - ${BACKUP_ROOT}/staging:/backups/staging
@@ -194,6 +195,8 @@ networks:
   egress: {}                     # outbound to production servers / notification providers
 
 secrets:
+  offsite_key:
+    file: ./secrets/offsite_key
   restic_password:
     file: ./secrets/restic_password
   manifest_signing_key:

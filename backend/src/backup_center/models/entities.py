@@ -199,6 +199,80 @@ class SnapshotFile(Base):
     __table_args__ = (Index("ix_snapfile_snap_path", "snapshot_id", "path"),)
 
 
+class StorageRepository(Base):
+    """Independent remote destination. Secrets stay in a private file, never in this table."""
+
+    __tablename__ = "storage_repositories"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    provider: Mapped[str] = mapped_column(String(16))  # aws | parspack | s3
+    bucket: Mapped[str] = mapped_column(String(255))
+    endpoint: Mapped[str | None] = mapped_column(String(512))
+    region: Mapped[str | None] = mapped_column(String(120))
+    prefix: Mapped[str] = mapped_column(String(200), default="backup-center")
+    addressing_style: Mapped[str] = mapped_column(String(16), default="auto")
+    credentials_path: Mapped[str | None] = mapped_column(String(512))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    require_immutability: Mapped[bool] = mapped_column(Boolean, default=False)
+    assignments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    capabilities: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class ReplicationJob(Base):
+    """Independent durable queue; never occupies a source's local backup slot."""
+
+    __tablename__ = "replication_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("storage_repositories.id"), index=True)
+    snapshot_id: Mapped[str] = mapped_column(ForeignKey("snapshots.id"), index=True)
+    state: Mapped[str] = mapped_column(String(20), default="QUEUED")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    available_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    lease_owner: Mapped[str | None] = mapped_column(String(80))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    bytes_done: Mapped[int] = mapped_column(BigInteger, default=0)
+    bytes_total: Mapped[int] = mapped_column(BigInteger, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    __table_args__ = (Index("uq_replication_repo_snapshot", "repository_id", "snapshot_id", unique=True),
+                      Index("ix_replication_queue", "state", "available_at"))
+
+
+class CloudRecoveryJob(Base):
+    __tablename__ = "cloud_recovery_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("storage_repositories.id"), index=True)
+    snapshot_id: Mapped[str] = mapped_column(String(36), index=True)
+    state: Mapped[str] = mapped_column(String(20), default="QUEUED")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    lease_owner: Mapped[str | None] = mapped_column(String(80))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    error: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+    __table_args__ = (Index("ix_cloud_recovery_queue", "state", "created_at"),)
+
+
+class RemoteRecoveryPoint(Base):
+    """Catalog reconstructed from authenticated remote completion markers."""
+
+    __tablename__ = "remote_recovery_points"
+    repository_id: Mapped[str] = mapped_column(ForeignKey("storage_repositories.id"), primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    marker: Mapped[dict[str, Any]] = mapped_column(JSON)
+    imported_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Verification(Base):
     """Result of a (re-)verification run against a stored snapshot or repository."""
 
