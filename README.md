@@ -71,6 +71,8 @@ secrets/                 generated secrets and source credentials (not in BACKUP
 
 The documentation is also available as a searchable React site on GitHub Pages, including an interactive tour of the operator UI. The site source is in `site/`; pushes to `main` that change `docs/` or `site/` are deployed by `.github/workflows/pages.yml`.
 
+The tour uses desktop and mobile screenshots of the real frontend with sample data. To refresh them after a UI change, run `cd frontend && CAPTURE_DOCS=1 npx playwright test e2e/docs-capture.spec.ts --workers=1`, then build the docs with `cd ../site && npm run build`.
+
 Run it locally with `cd site && npm ci && npm run dev`.
 
 | Document | Content |
