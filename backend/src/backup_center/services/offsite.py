@@ -206,7 +206,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
         if path.startswith("/") or any(p in ("", ".", "..") for p in path.split("/")):
             raise ValueError("unsafe snapshot file path")
         object_key = f"{root}/artifacts/{path}.{job_id}.{attempt}.bcenc"
-        reader = EncryptReader(_chunks(snap, path, st), key, object_key, lambda: _cancelled(job_id, owner))
+        reader = EncryptReader(_chunks(snap, path, st), key, object_key, lambda: _cancelled(job_id, owner), st.offsite_max_bps)
         info = provider.upload(object_key, reader)
         expected = f.get("destination_sha256")
         if reader.plain_size != f["size_bytes"] or reader.plain_hash.hexdigest() != expected:

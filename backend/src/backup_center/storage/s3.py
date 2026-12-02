@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import socket
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -75,7 +76,7 @@ def _status(error: Exception) -> str:
 class EncryptReader(io.RawIOBase):
     """Authenticated streaming encryption. The final 16 bytes are the GCM tag."""
 
-    def __init__(self, chunks: Iterator[bytes], key: bytes, aad: str, cancel: Callable[[], bool] = lambda: False):
+    def __init__(self, chunks: Iterator[bytes], key: bytes, aad: str, cancel: Callable[[], bool] = lambda: False, max_bps: int = 0):
         if len(key) != 32:
             raise ValueError("offsite key must be 32 bytes")
         nonce = os.urandom(12)
@@ -88,6 +89,8 @@ class EncryptReader(io.RawIOBase):
         self.cipher_hash = hashlib.sha256()
         self.plain_size = self.cipher_size = 0
         self.cancel = cancel
+        self.max_bps = max_bps
+        self.started = time.monotonic()
 
     def readable(self) -> bool:
         return True
@@ -111,6 +114,11 @@ class EncryptReader(io.RawIOBase):
         out, self.pending = self.pending[:size], self.pending[size:]
         self.cipher_hash.update(out)
         self.cipher_size += len(out)
+        if self.max_bps and out:
+            while (delay := self.cipher_size / self.max_bps - (time.monotonic() - self.started)) > 0:
+                if self.cancel():
+                    raise InterruptedError("replication cancelled")
+                time.sleep(min(delay, 0.2))
         return out
 
 
