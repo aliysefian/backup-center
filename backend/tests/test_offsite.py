@@ -2,7 +2,7 @@
 
 import hashlib
 import io
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -68,6 +68,19 @@ def test_custom_s3_request_guard(env, monkeypatch):
     monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("169.254.169.254", 443))])
     with pytest.raises(ValueError, match="private"):
         provider._guard_request(SimpleNamespace(url="https://storage.example/path"))
+
+
+def test_repository_schedule_and_minimum_lock():
+    from backup_center.services.offsite import _protected, next_replication_at
+
+    repo = StorageRepository(replication_time_utc="03:30")
+    now = datetime(2026, 12, 2, 4, 0, tzinfo=UTC)
+    assert next_replication_at(repo, now) == datetime(2026, 12, 3, 3, 30, tzinfo=UTC)
+    repo.replication_time_utc = None
+    assert next_replication_at(repo, now) == now
+    locked = {"lock_mode": "COMPLIANCE", "retain_until": datetime.now(UTC) + timedelta(days=2)}
+    assert _protected(locked, 1)
+    assert not _protected(locked, 3)
 
 
 class MemoryS3:
@@ -271,7 +284,7 @@ def test_additive_migration_preserves_historical_snapshots(tmp_path, monkeypatch
     command.upgrade(cfg, "head")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT id,logical_size FROM snapshots WHERE id='historical-id'").fetchone() == ("historical-id", 47)
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0007",)
     reset_settings_cache()
 
 

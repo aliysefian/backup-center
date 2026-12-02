@@ -42,6 +42,8 @@ class RepositoryInput(BaseModel):
     storage_class: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z0-9_]+$")
     server_side_encryption: Literal["AES256", "aws:kms"] | None = None
     kms_key_id: str | None = Field(default=None, max_length=512)
+    replication_time_utc: str | None = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    min_retention_days: int = Field(default=0, ge=0, le=3650)
     enabled: bool = False
     require_immutability: bool = False
     assignments: dict[str, list[str]] = Field(default_factory=dict)
@@ -68,6 +70,8 @@ class RepositoryInput(BaseModel):
             raise ValueError("KMS key ID requires aws:kms server-side encryption")
         if self.provider != "aws" and (self.server_side_encryption == "aws:kms" or self.kms_key_id):
             raise ValueError("AWS KMS is only available in the AWS profile")
+        if self.min_retention_days and not self.require_immutability:
+            raise ValueError("minimum immutable retention requires verified Object Lock")
         if self.enabled and not self.assignments:
             raise ValueError("assign at least one source before enabling replication")
         if any(not names or len(names) != len(set(names)) for names in self.assignments.values()):
@@ -81,6 +85,8 @@ class RepositoryPatch(BaseModel):
     enabled: bool | None = None
     assignments: dict[str, list[str]] | None = None
     require_immutability: bool | None = None
+    replication_time_utc: str | None = Field(default=None, pattern=r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$")
+    min_retention_days: int | None = Field(default=None, ge=0, le=3650)
     access_key_id: str | None = None
     secret_access_key: str | None = None
     session_token: str | None = None
@@ -122,7 +128,8 @@ def _view(repo: StorageRepository) -> dict:
     return {"id": repo.id, "name": repo.name, "provider": repo.provider, "bucket": repo.bucket,
             "endpoint": repo.endpoint, "region": repo.region, "prefix": repo.prefix,
             "addressing_style": repo.addressing_style, "storage_class": repo.storage_class,
-            "server_side_encryption": repo.server_side_encryption, "kms_key_id": repo.kms_key_id, "enabled": repo.enabled,
+            "server_side_encryption": repo.server_side_encryption, "kms_key_id": repo.kms_key_id,
+            "replication_time_utc": repo.replication_time_utc, "min_retention_days": repo.min_retention_days, "enabled": repo.enabled,
             "require_immutability": repo.require_immutability, "assignments": repo.assignments,
             "capabilities": repo.capabilities or {}, "last_checked_at": repo.last_checked_at,
             "credentials_present": bool(repo.credentials_path), "created_at": repo.created_at}
@@ -155,6 +162,7 @@ def add_repository(body: RepositoryInput, request: Request, s: DB, p: auth.Admin
     repo = StorageRepository(id=body.recovery_repository_id or new_id(), name=body.name, provider=body.provider, bucket=body.bucket,
         endpoint=body.endpoint, region=body.region, prefix=body.prefix.strip("/"), addressing_style=body.addressing_style,
         storage_class=body.storage_class, server_side_encryption=body.server_side_encryption, kms_key_id=body.kms_key_id,
+        replication_time_utc=body.replication_time_utc, min_retention_days=body.min_retention_days,
         enabled=body.enabled, require_immutability=body.require_immutability, assignments=body.assignments)
     if body.access_key_id and body.secret_access_key:
         repo.credentials_path = _credentials(repo.id, body.access_key_id, body.secret_access_key, body.session_token)
@@ -173,13 +181,17 @@ def edit_repository(repo_id: str, body: RepositoryPatch, request: Request, s: DB
         _validate_assignments(s, changes["assignments"] or {})
     if changes.get("enabled") and not (changes.get("assignments", repo.assignments) or {}):
         raise HTTPException(422, "assign a source before enabling")
+    if changes.get("min_retention_days", repo.min_retention_days) and not changes.get("require_immutability", repo.require_immutability):
+        raise HTTPException(422, "minimum immutable retention requires verified Object Lock")
     access, secret, token = changes.pop("access_key_id", None), changes.pop("secret_access_key", None), changes.pop("session_token", None)
     if bool(access) != bool(secret):
         raise HTTPException(422, "access and secret keys must be provided together")
     if access and secret:
         repo.credentials_path = _credentials(repo.id, access, secret, token)
     for field, value in changes.items():
-        if value is not None:
+        if field == "replication_time_utc":
+            repo.replication_time_utc = value or None
+        elif value is not None:
             setattr(repo, field, value)
     auth.audit(s, p.name, "offsite.repository.update", repo.id, {"fields": sorted(changes), "credentials_changed": bool(access)}, auth.client_ip(request))
     return _view(repo)
@@ -338,7 +350,8 @@ def backfill(body: BackfillInput, request: Request, s: DB, p: auth.Admin) -> dic
             continue
         existing = s.scalar(select(ReplicationJob.id).where(ReplicationJob.repository_id == repo.id, ReplicationJob.snapshot_id == snap.id))
         if not existing:
-            job = ReplicationJob(id=new_id(), repository_id=repo.id, snapshot_id=snap.id, bytes_total=snap.logical_size)
+            job = ReplicationJob(id=new_id(), repository_id=repo.id, snapshot_id=snap.id,
+                                 available_at=offsite.next_replication_at(repo), bytes_total=snap.logical_size)
             s.add(job)
             queued.append(job.id)
     auth.audit(s, p.name, "offsite.backfill", repo.id, {"queued": len(queued)}, auth.client_ip(request))

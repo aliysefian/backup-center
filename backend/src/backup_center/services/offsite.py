@@ -7,7 +7,7 @@ import hmac
 import json
 import os
 import random
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -45,6 +45,15 @@ def selected(repo: StorageRepository, source_id: str, resource: str) -> bool:
     return "*" in names or resource in names
 
 
+def next_replication_at(repo: StorageRepository, now: datetime | None = None) -> datetime:
+    now = now or utcnow()
+    if not repo.replication_time_utc:
+        return now
+    hour, minute = map(int, repo.replication_time_utc.split(":"))
+    due = datetime.combine(now.date(), time(hour, minute), tzinfo=UTC)
+    return due if due > now else due + timedelta(days=1)
+
+
 def enqueue_snapshot(s: Session, snap: Snapshot) -> list[str]:
     """Idempotent; run after successful publication. Zero destinations is valid."""
     queued: list[str] = []
@@ -53,7 +62,8 @@ def enqueue_snapshot(s: Session, snap: Snapshot) -> list[str]:
             continue
         if s.scalar(select(ReplicationJob.id).where(ReplicationJob.repository_id == repo.id, ReplicationJob.snapshot_id == snap.id)):
             continue
-        job = ReplicationJob(id=new_id(), repository_id=repo.id, snapshot_id=snap.id, bytes_total=snap.logical_size)
+        job = ReplicationJob(id=new_id(), repository_id=repo.id, snapshot_id=snap.id,
+                             available_at=next_replication_at(repo), bytes_total=snap.logical_size)
         s.add(job)
         queued.append(job.id)
     return queued
@@ -117,8 +127,10 @@ def _read_hash(stream) -> str:  # noqa: ANN001
     return digest.hexdigest()
 
 
-def _protected(info: dict) -> bool:
-    return bool(info["lock_mode"] in ("GOVERNANCE", "COMPLIANCE") and info["retain_until"] and info["retain_until"] > utcnow())
+def _protected(info: dict, min_days: int = 0) -> bool:
+    now = utcnow()
+    threshold = now + timedelta(days=min_days, minutes=-5) if min_days else now
+    return bool(info["lock_mode"] in ("GOVERNANCE", "COMPLIANCE") and info["retain_until"] and info["retain_until"] > threshold)
 
 
 def remote_points(repo: StorageRepository, st: Settings) -> list[dict]:
@@ -217,7 +229,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
             plain_hash, cipher_hash, actual_size = decrypt_stream(remote, key, object_key)
         if plain_hash != expected or actual_size != f["size_bytes"] or cipher_hash != reader.cipher_hash.hexdigest():
             raise ValueError("remote artifact failed streaming read-back verification")
-        if repo.require_immutability and not _protected(info):
+        if repo.require_immutability and not _protected(info, repo.min_retention_days):
             raise ValueError("remote artifact has no verified object retention")
         artifacts.append({"path": path, "resource": f["resource"], "size": actual_size, "sha256": plain_hash,
                           "encrypted_sha256": cipher_hash, "key": object_key, "version_id": info["version_id"],
@@ -242,7 +254,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
         with provider.get(metadata_key, info["version_id"]) as stream:
             if _read_hash(stream) != hashlib.sha256(payload).hexdigest():
                 raise ValueError("remote metadata read-back mismatch")
-        if repo.require_immutability and not _protected(info):
+        if repo.require_immutability and not _protected(info, repo.min_retention_days):
             raise ValueError("remote metadata is not retention-protected")
     if _cancelled(job_id, owner):
         raise InterruptedError("replication lease lost before completing remote recovery point")
@@ -256,7 +268,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None) -> dict:
     with provider.get(complete_key, info["version_id"]) as stream:
         if _read_completion(stream.read(8 * 1024 * 1024), key) != completed:
             raise ValueError("remote completion marker failed read-back")
-    if repo.require_immutability and not _protected(info):
+    if repo.require_immutability and not _protected(info, repo.min_retention_days):
         raise ValueError("remote completion marker is not retention-protected")
     return completed
 

@@ -214,6 +214,8 @@ class StorageRepository(Base):
     storage_class: Mapped[str | None] = mapped_column(String(64))
     server_side_encryption: Mapped[str | None] = mapped_column(String(16))
     kms_key_id: Mapped[str | None] = mapped_column(String(512))
+    replication_time_utc: Mapped[str | None] = mapped_column(String(5))
+    min_retention_days: Mapped[int] = mapped_column(Integer, default=0)
     credentials_path: Mapped[str | None] = mapped_column(String(512))
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     require_immutability: Mapped[bool] = mapped_column(Boolean, default=False)
