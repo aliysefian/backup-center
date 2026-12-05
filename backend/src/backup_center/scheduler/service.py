@@ -158,7 +158,8 @@ class Scheduler:
                     last = s.scalar(select(func.max(CloudRecoveryJob.created_at)).where(
                         CloudRecoveryJob.repository_id == repo.id, CloudRecoveryJob.kind == kind))
                     if now - (last or first) > interval:
-                        s.add(CloudRecoveryJob(id=new_id(), repository_id=repo.id, snapshot_id=snapshot_id, kind=kind))
+                        s.add(CloudRecoveryJob(id=new_id(), repository_id=repo.id, snapshot_id=snapshot_id, kind=kind,
+                                               result={"temporary": True} if kind == "RECOVER" else None))
         for event, title, body, sid in alerts:
             notify.notify(event, title, body, source_id=sid)
         for key in resolve:

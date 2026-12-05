@@ -241,6 +241,53 @@ def test_sdk_multipart_upload_and_streaming_readback(env, monkeypatch):
         assert storage.capabilities()["object_lock"] != "supported"
 
 
+def test_sdk_end_to_end_replication_and_restore(env, source, monkeypatch):
+    import boto3
+    from moto import mock_aws
+
+    from backup_center.core.config import get_settings, reset_settings_cache
+    from backup_center.models import CloudRecoveryJob
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    keyfile = env.data_dir / "offsite-key"
+    keyfile.write_text((b"x" * 32).hex())
+    monkeypatch.setenv("BC_OFFSITE_KEY_FILE", str(keyfile))
+    reset_settings_cache()
+    st = get_settings()
+    media = b"cloud SDK recovery fixture" * 1000
+    snap = Snapshot(source_id=source.id, job_id="moto-backup", created_at=utcnow(), storage_mode="filesystem",
+                    verified_path=f"{source.id}/2026/12/02/moto", logical_size=len(media))
+    directory = st.verified_dir / snap.verified_path
+    (directory / "media").mkdir(parents=True)
+    (directory / "media" / "item.bin").write_bytes(media)
+    write_manifest(directory, {"job_id": snap.job_id, "source_id": source.id, "files": [
+        {"path": "media/item.bin", "resource": "media", "size_bytes": len(media),
+         "destination_sha256": hashlib.sha256(media).hexdigest()}]})
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="cloud-recovery-test")
+        with session_scope() as s:
+            repo = StorageRepository(name="moto recovery", provider="aws", bucket="cloud-recovery-test", region="us-east-1",
+                                     enabled=True, assignments={source.id: ["*"]})
+            s.add_all((repo, snap))
+            s.flush()
+            ids = offsite.enqueue_snapshot(s, snap)
+            repo_id, snap_id = repo.id, snap.id
+        assert offsite.claim("sdk-worker", st) == ids[0]
+        marker = offsite.replicate(ids[0], "sdk-worker", st)
+        offsite.finish(ids[0], "sdk-worker", result=marker, st=st)
+        with session_scope() as s:
+            assert offsite.remote_points(s.get(StorageRepository, repo_id), st)[0]["snapshot_id"] == snap_id
+            job = CloudRecoveryJob(repository_id=repo_id, snapshot_id=snap_id)
+            s.add(job)
+            s.flush()
+            recovery_id = job.id
+        assert cloud_recovery.claim("sdk-worker", st) == recovery_id
+        report = cloud_recovery.recover(recovery_id, st)
+        assert report["files"] == 1
+        assert (st.recovery_dir / recovery_id / "media" / "item.bin").read_bytes() == media
+
+
 def test_repository_api_roles_and_redacted_credentials(client, source):
     from conftest import login
 

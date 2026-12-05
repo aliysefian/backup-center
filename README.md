@@ -69,6 +69,8 @@ secrets/                 generated secrets and source credentials (not in BACKUP
 
 ## Documentation
 
+Planned reliability, recovery, and UI work: [roadmap.md](roadmap.md).
+
 The documentation is also available as a searchable React site on GitHub Pages, including an interactive tour of the operator UI. The site source is in `site/`; pushes to `main` that change `docs/` or `site/` are deployed by `.github/workflows/pages.yml`.
 
 The tour uses desktop and mobile screenshots of the real frontend with sample data. To refresh them after a UI change, run `cd frontend && CAPTURE_DOCS=1 npx playwright test e2e/docs-capture.spec.ts --workers=1`, then build the docs with `cd ../site && npm run build`.
@@ -84,6 +86,8 @@ Run it locally with `cd site && npm ci && npm run dev`.
 | [docs/POSTGRESQL_SETUP.md](docs/POSTGRESQL_SETUP.md) | backup role, pg_dump version rules, modes, `bookdb` / `bookdb_new` |
 | [docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md) | layout, dedicated disk, markers, permissions, capacity, quarantine |
 | [docs/OFFSITE_STORAGE.md](docs/OFFSITE_STORAGE.md) | optional AWS/ParsPack/generic S3 repositories, encrypted replication, recovery, provider limitations |
+| [docs/phase-1-implementation-audit.md](docs/phase-1-implementation-audit.md) | current offsite architecture, data safety assessment and remaining work |
+| [docs/phase-1-implementation-report.md](docs/phase-1-implementation-report.md) | verified changes, test results and outstanding disaster recovery acceptance |
 | [docs/BACKUP_CONFIGURATION.md](docs/BACKUP_CONFIGURATION.md) | full YAML reference, consistency modes, scheduling, CLI and API |
 | [docs/INTEGRITY_VERIFICATION.md](docs/INTEGRITY_VERIFICATION.md) | what each verification level proves, statuses, final job states |
 | [docs/RESTORE_GUIDE.md](docs/RESTORE_GUIDE.md) | Recovery center, restore test limits, manual full-recovery validation |

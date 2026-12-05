@@ -108,7 +108,10 @@ class Worker:
                         self.cloud_recovery_jobs.add(recovery_id)
                     try:
                         with session_scope() as s:
-                            check = s.get(CloudRecoveryJob, recovery_id).kind == "VERIFY"
+                            cloud_job = s.get(CloudRecoveryJob, recovery_id)
+                            if cloud_job is None:
+                                raise RuntimeError("claimed cloud recovery job disappeared")
+                            check = cloud_job.kind == "VERIFY"
                         report = (cloud_recovery.verify_remote if check else cloud_recovery.recover)(recovery_id, self.settings, self.stop.is_set)
                         cloud_recovery.finish(recovery_id, self.owner, result=report)
                     except Exception as e:  # noqa: BLE001

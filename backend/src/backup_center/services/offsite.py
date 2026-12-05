@@ -9,8 +9,10 @@ import os
 import random
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
+from typing import cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from ..core.config import Settings, get_settings
@@ -81,7 +83,7 @@ def claim(owner: str, st: Settings) -> str | None:
                 ReplicationJob.state.in_(("QUEUED", "RETRY_WAIT")), ReplicationJob.lease_owner.is_(None))
                 .values(state="UPLOADING", lease_owner=owner, lease_expires_at=now + timedelta(seconds=st.lease_seconds),
                         started_at=now, bytes_done=0, attempts=ReplicationJob.attempts + 1))
-            if result.rowcount:
+            if cast(CursorResult, result).rowcount:
                 return jid
         return None
 
@@ -134,6 +136,34 @@ def _protected(info: dict, min_days: int = 0) -> bool:
     return bool(info["lock_mode"] in ("GOVERNANCE", "COMPLIANCE") and info["retain_until"] and info["retain_until"] > threshold)
 
 
+def inspect_point(provider: S3StorageProvider, repo: StorageRepository, data: dict, marker_key: str) -> dict:
+    """Check every recovery-critical object without downloading its contents."""
+    root = object_root(repo, data["installation_id"], data["snapshot_id"])
+    if data["repository_id"] != repo.id or marker_key != f"{root}/complete.json":
+        raise ValueError("remote recovery point identity mismatch")
+    if not data.get("artifacts") or not isinstance(data["artifacts"], list):
+        raise ValueError("remote recovery point has no artifacts")
+    protected = bool(data.get("immutable"))
+    for suffix in ("complete.json", "manifest.json", "manifest.sig"):
+        meta = (data.get("metadata") or {}).get(suffix, {})
+        info = provider.head(f"{root}/{suffix}", meta.get("version_id"))
+        if meta.get("bytes") is not None and info["bytes"] != meta["bytes"]:
+            raise ValueError("remote metadata size mismatch")
+        protected = protected and _protected(info)
+    for artifact in data["artifacts"]:
+        path = artifact["path"]
+        if path.startswith("/") or "\\" in path or any(p in ("", ".", "..") for p in path.split("/")):
+            raise ValueError("invalid remote artifact path")
+        key = f"{root}/artifacts/{path}.{artifact['upload_id']}.{artifact['attempt']}.bcenc"
+        if artifact["key"] != key:
+            raise ValueError("remote artifact identity mismatch")
+        info = provider.head(key, artifact.get("version_id"))
+        if info["bytes"] != artifact["size"] + 35:  # BCENC1 header, GCM nonce and tag
+            raise ValueError("remote artifact size mismatch")
+        protected = protected and _protected(info)
+    return {**data, "immutable": protected, "protection_status": "verified" if protected else "unverified_or_expired"}
+
+
 def remote_points(repo: StorageRepository, st: Settings) -> list[dict]:
     provider = S3StorageProvider(repo, st)
     key = offsite_key(st)
@@ -149,13 +179,15 @@ def remote_points(repo: StorageRepository, st: Settings) -> list[dict]:
             if len(body) >= 8 * 1024 * 1024:
                 continue
             data = _read_completion(body, key)
-            if data["repository_id"] != repo.id or name != f"{object_root(repo, data['installation_id'], data['snapshot_id'])}/complete.json":
-                continue
-            if data.get("immutable") and not _protected(provider.head(name)):
-                continue
-            points.append(data)
+            points.append(inspect_point(provider, repo, data, name))
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             continue  # never advertise a malformed or unsigned marker
+        except Exception as e:
+            from botocore.exceptions import ClientError
+
+            if isinstance(e, ClientError) and str(e.response.get("Error", {}).get("Code")) in ("NoSuchKey", "404", "NotFound"):
+                continue
+            raise
     return sorted(points, key=lambda x: x["created_at"], reverse=True)
 
 
@@ -187,9 +219,15 @@ def replicate(job_id: str, owner: str, st: Settings | None = None, should_cancel
                 raise ValueError("remote completion marker exceeds size limit")
             completed = _read_completion(payload, key)
         if completed.get("snapshot_id") == snap_id and completed.get("repository_id") == repo_id:
-            if completed.get("immutable") and not _protected(provider.head(complete_key)):
-                raise ValueError("completion marker lacks verified retention")
-            return completed
+            checked = inspect_point(provider, repo, completed, complete_key)
+            if repo.require_immutability and not checked["immutable"]:
+                raise ValueError("remote recovery point lacks verified retention")
+            with session_scope() as s:
+                current = s.get(ReplicationJob, job_id)
+                if not current or current.lease_owner != owner or current.cancel_requested:
+                    raise InterruptedError("replication lease lost")
+                current.bytes_done = current.bytes_total = sum(artifact["size"] for artifact in checked["artifacts"])
+            return checked
         raise ValueError("conflicting remote recovery point")
     except Exception as e:
         from botocore.exceptions import ClientError
@@ -249,6 +287,7 @@ def replicate(job_id: str, owner: str, st: Settings | None = None, should_cancel
     local_dir = snapsvc.snapshot_dir(st, snap)
     manifest_bytes = (local_dir / "manifest.json").read_bytes()
     signature = (local_dir / "manifest.sig").read_bytes()
+    metadata = {}
     for suffix, payload in (("manifest.json", manifest_bytes), ("manifest.sig", signature)):
         metadata_key = f"{root}/{suffix}"
         info = provider.put(metadata_key, payload)
@@ -257,12 +296,14 @@ def replicate(job_id: str, owner: str, st: Settings | None = None, should_cancel
                 raise ValueError("remote metadata read-back mismatch")
         if repo.require_immutability and not _protected(info, repo.min_retention_days):
             raise ValueError("remote metadata is not retention-protected")
+        metadata[suffix] = {"version_id": info["version_id"], "bytes": len(payload)}
     if should_cancel() or _cancelled(job_id, owner):
         raise InterruptedError("replication lease lost before completing remote recovery point")
     # The complete marker is last. Never list uncommitted artifacts as recovery points.
     completed = {"version": 1, "installation_id": installation_id(st), "repository_id": repo_id, "snapshot_id": snap_id,
                  "source_id": snap.source_id, "job_id": snap.job_id, "created_at": snap.created_at.isoformat(),
                  "uploaded_at": utcnow().isoformat(), "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+                 "manifest_signature_sha256": hashlib.sha256(signature).hexdigest(), "metadata": metadata,
                  "artifacts": artifacts, "immutable": repo.require_immutability}
     marker = _signed_completion(completed, key)
     info = provider.put(complete_key, marker)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import io
 import ipaddress
@@ -122,7 +123,7 @@ class EncryptReader(io.RawIOBase):
         return out
 
 
-def decrypt_stream(body, key: bytes, aad: str, sink: Callable[[bytes], None] | None = None,
+def decrypt_stream(body, key: bytes, aad: str, sink: Callable[[bytes], object] | None = None,
                    cancel: Callable[[], bool] = lambda: False) -> tuple[str, str, int]:  # noqa: ANN001
     head = body.read(len(MAGIC) + 12)
     if len(head) != len(MAGIC) + 12 or not head.startswith(MAGIC):
@@ -250,8 +251,8 @@ class S3StorageProvider:
         for page in pages:
             yield from page.get("Contents", [])
 
-    def stale_multipart(self, prefix: str, older_than) -> list[dict]:  # noqa: ANN001
-        uploads = []
+    def stale_multipart(self, prefix: str, older_than) -> builtins.list[dict]:  # noqa: ANN001
+        uploads: builtins.list[dict] = []
         paginator = self.client.get_paginator("list_multipart_uploads")
         for page in paginator.paginate(Bucket=self.repo.bucket, Prefix=prefix):
             uploads.extend({"key": item["Key"], "upload_id": item["UploadId"], "initiated": item["Initiated"]}

@@ -9,8 +9,10 @@ import tempfile
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 
 from ..core.config import DatabaseConfig, Settings
 from ..core.db import session_scope
@@ -31,7 +33,7 @@ def claim(owner: str, st: Settings) -> str | None:
             result = s.execute(update(CloudRecoveryJob).where(CloudRecoveryJob.id == jid, CloudRecoveryJob.state == "QUEUED",
                 CloudRecoveryJob.lease_owner.is_(None)).values(state="RUNNING", lease_owner=owner,
                 lease_expires_at=now + timedelta(seconds=st.lease_seconds), started_at=now))
-            if result.rowcount:
+            if cast(CursorResult, result).rowcount:
                 return jid
         return None
 
@@ -65,19 +67,26 @@ def recover(job_id: str, st: Settings, should_cancel: Callable[[], bool] = lambd
         if not repo:
             raise ValueError("repository not found")
         snap_id = job.snapshot_id
+        temporary = bool((job.result or {}).get("temporary"))
     point = next((p for p in remote_points(repo, st) if p["snapshot_id"] == snap_id), None)
     if point is None:
         raise ValueError("no complete, signed remote recovery point")
     provider = S3StorageProvider(repo, st)
     root = object_root(repo, point["installation_id"], snap_id)
     key = offsite_key(st)
-    with provider.get(f"{root}/manifest.json") as stream:
+    metadata = point.get("metadata") or {}
+    with provider.get(f"{root}/manifest.json", metadata.get("manifest.json", {}).get("version_id")) as stream:
         manifest_bytes = stream.read(32 * 1024 * 1024 + 1)
     if len(manifest_bytes) > 32 * 1024 * 1024 or hashlib.sha256(manifest_bytes).hexdigest() != point["manifest_sha256"]:
         raise ValueError("remote manifest differs from signed completion")
     manifest = json.loads(manifest_bytes)
     if manifest.get("job_id") != point["job_id"] or manifest.get("source_id") != point["source_id"]:
         raise ValueError("remote manifest identity mismatch")
+    with provider.get(f"{root}/manifest.sig", metadata.get("manifest.sig", {}).get("version_id")) as stream:
+        signature = stream.read(1025)
+    if len(signature) > 1024 or (point.get("manifest_signature_sha256") and
+            hashlib.sha256(signature).hexdigest() != point["manifest_signature_sha256"]):
+        raise ValueError("remote manifest signature mismatch")
     by_path = {f["path"]: f for f in manifest["files"]}
     if len(by_path) != len(manifest["files"]):
         raise ValueError("duplicate paths in remote manifest")
@@ -107,8 +116,7 @@ def recover(job_id: str, st: Settings, should_cancel: Callable[[], bool] = lambd
             if digest != artifact["sha256"] or encrypted_digest != artifact["encrypted_sha256"] or count != artifact["size"]:
                 raise ValueError("downloaded artifact failed checksum verification")
         (scratch / "manifest.json").write_bytes(manifest_bytes)
-        with provider.get(f"{root}/manifest.sig") as stream:
-            (scratch / "manifest.sig").write_bytes(stream.read(1024))
+        (scratch / "manifest.sig").write_bytes(signature)
         restore_results = []
         for artifact in point["artifacts"]:
             if not artifact["path"].startswith("databases/") or not artifact["path"].endswith(".dump"):
@@ -118,9 +126,11 @@ def recover(job_id: str, st: Settings, should_cancel: Callable[[], bool] = lambd
             restore_results.append(restored)
         report = {"snapshot_id": snap_id, "repository_id": repo.id, "source_id": point["source_id"],
                   "files": len(point["artifacts"]), "verified_at": utcnow().isoformat(), "restore_tests": restore_results,
-                  "destination": str(destination), "production_writes": False}
-        (scratch / "RECOVERY-REPORT.json").write_text(json.dumps(report, indent=2))
-        scratch.rename(destination)
+                  "destination": None if temporary else str(destination), "production_writes": False,
+                  "temporary": temporary}
+        if not temporary:
+            (scratch / "RECOVERY-REPORT.json").write_text(json.dumps(report, indent=2))
+            scratch.rename(destination)
         return report
     finally:
         if scratch.exists():
@@ -155,8 +165,13 @@ def verify_remote(job_id: str, st: Settings, should_cancel: Callable[[], bool] =
         if (digest, cipher_digest, count) != (artifact["sha256"], artifact["encrypted_sha256"], artifact["size"]):
             raise ValueError("remote artifact checksum mismatch")
         checked += count
-    with provider.get(f"{root}/manifest.json") as body:
+    metadata = point.get("metadata") or {}
+    with provider.get(f"{root}/manifest.json", metadata.get("manifest.json", {}).get("version_id")) as body:
         if hashlib.sha256(body.read(32 * 1024 * 1024 + 1)).hexdigest() != point["manifest_sha256"]:
             raise ValueError("remote manifest checksum mismatch")
+    if point.get("manifest_signature_sha256"):
+        with provider.get(f"{root}/manifest.sig", metadata.get("manifest.sig", {}).get("version_id")) as body:
+            if hashlib.sha256(body.read(1025)).hexdigest() != point["manifest_signature_sha256"]:
+                raise ValueError("remote manifest signature mismatch")
     return {"snapshot_id": snapshot_id, "repository_id": repo.id, "verified_at": utcnow().isoformat(),
             "artifacts": len(point["artifacts"]), "verified_bytes": checked, "immutable": point.get("immutable", False)}
