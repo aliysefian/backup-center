@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import type {
-  AppSettings, AuditEntry, Compare, Dashboard, FileListing, Incident, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
+  AppSettings, AuditEntry, Compare, Dashboard, FileListing, Incident, SourceSetup, StorageHealth, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
   RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
 } from "./types";
 import { ACTIVE_STATES } from "./types";
@@ -47,6 +47,11 @@ export const useSnapshotManifest = (id: string | undefined, enabled = true) =>
   useQuery({ queryKey: ["snapshot", id, "manifest"], queryFn: () => api.get<Manifest>(`/snapshots/${id}/manifest`), enabled: !!id && enabled, retry: false });
 export const useSnapshotReport = (id: string | undefined, enabled = true) =>
   useQuery({ queryKey: ["snapshot", id, "report"], queryFn: () => api.get<Record<string, unknown>>(`/snapshots/${id}/report`), enabled: !!id && enabled, retry: false });
+export const useSourceSetup = (id: string | undefined, enabled = true) =>
+  useQuery({ queryKey: ["source-setup", id], queryFn: () => api.get<SourceSetup>(`/sources/${id}/setup`), enabled: !!id && enabled, refetchInterval: (q) => (q.state.data?.preview && ["QUEUED", "PREFLIGHT", "RUNNING"].includes(q.state.data.preview.state) ? 3000 : false) });
+export const previewSource = (id: string) => api.post<Job>(`/sources/${id}/preview`);
+export const confirmCoverage = (id: string) => api.post<{ revision: number }>(`/sources/${id}/coverage/confirm`);
+export const useStorageHealth = () => useQuery({ queryKey: ["storage-health"], queryFn: () => api.get<StorageHealth>("/storage/health") });
 export const useSnapshotInventory = (id: string | undefined) =>
   useQuery({ queryKey: ["snapshot", id, "inventory"], queryFn: () => api.get<SnapshotInventory>(`/snapshots/${id}/inventory`), enabled: !!id });
 

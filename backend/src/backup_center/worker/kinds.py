@@ -9,12 +9,13 @@ from pathlib import Path
 from sqlalchemy import select
 
 from ..backup.pipeline import GUARANTEES, IntegrityFailure, PermanentFailure  # noqa: F401
-from ..backup.preflight import local_checks, source_checks
+from ..backup.preflight import local_checks, read_password, source_checks
 from ..core.db import session_scope
 from ..core.paths import safe_join
 from ..models import Job, RecoveryRequest, Snapshot, SnapshotFile, Verification
 from ..models.base import utcnow
 from ..providers.postgresql.local import list_archive
+from ..providers.proc import CommandError
 from ..providers.ssh.client import SSHClient
 from ..recovery.restore_test import run_restore_test
 from ..services import snapshots as snapsvc
@@ -258,6 +259,75 @@ def run_export(ctx: JobContext) -> str:
     return "COMPLETED"
 
 
+def run_source_preview(ctx: JobContext) -> str:
+    """First-run coverage preview: what a backup of this source would capture, and what the configuration would silently miss.
+    Read-only on the source (rsync --list-only, psql select 1); nothing is copied."""
+    import re
+    from collections import Counter
+
+    from ..backup.expectations import evaluate
+    from ..providers.postgresql.remote import RemotePostgres, major_from_num
+    from ..providers.rsync import runner as rsync
+    from ..recovery.restore_test import restore_db_ready
+
+    ctx.set_state("PREFLIGHT")
+    cfg = ctx.cfg
+    issues: list[dict] = []
+    dirs: list[dict] = []
+    for d in cfg.directories:
+        ctx.check_cancel()
+        entry: dict = {"name": d.name, "remote_path": d.remote_path, "required": d.required}
+        try:
+            inv = rsync.list_files(cfg.ssh, d, ctx.should_cancel)
+            everything = rsync.list_files(cfg.ssh, d.model_copy(update={"excludes": []}), ctx.should_cancel) if d.excludes else inv
+        except Exception as e:  # noqa: BLE001
+            msg = f"{d.name}: cannot list {d.remote_path}: {e}"
+            issues.append({"severity": "error" if d.required else "warning", "code": "directory_unreadable", "message": msg[:400]})
+            dirs.append({**entry, "error": str(e)[:300]})
+            continue
+        top = Counter(p.split("/", 1)[0] for p in inv)
+        size = sum(v[0] for v in inv.values())
+        entry.update(files=len(inv), bytes=size, excluded_files=len(everything) - len(inv), excluded_bytes=sum(v[0] for v in everything.values()) - size,
+                     top_level=[{"name": n, "files": c} for n, c in top.most_common(10)])
+        if len(inv) == 0 and len(everything) > 0:
+            issues.append({"severity": "error", "code": "excludes_remove_everything", "message": f"{d.name}: the exclude patterns remove all {len(everything)} files, so a backup would capture nothing"})
+        for f in evaluate(d.name, d.expectations, inv, None):
+            if f.code == "empty_source" and everything:
+                continue  # already reported as excludes_remove_everything
+            issues.append({"severity": "error" if f.suspect else "warning", "code": f.code, "message": f.message})
+        dirs.append(entry)
+    dbs: list[dict] = []
+    pg = cfg.postgresql
+    if pg and cfg.enabled_databases():
+        if pg.mode == "tunnel":
+            issues.append({"severity": "warning", "code": "postgresql_tunnel", "message": "PostgreSQL over a tunnel is only verified during a real backup"})
+        else:
+            ssh = SSHClient(cfg.ssh, should_cancel=ctx.should_cancel)
+            rp = RemotePostgres(ssh, pg, read_password(cfg))
+            try:
+                num, version = rp.server_version()
+                ok, detail = restore_db_ready(ctx.settings)
+                m = re.search(r"PostgreSQL (\d+)", detail)
+                if not ok:
+                    issues.append({"severity": "warning", "code": "restore_db_unreachable", "message": f"restore-db is not reachable: {detail}"})
+                elif m and int(m.group(1)) < major_from_num(num):
+                    issues.append({"severity": "error", "code": "restore_db_too_old", "message": f"the restore server runs PostgreSQL {m.group(1)} but the source runs {major_from_num(num)}: restore tests of its dumps will fail"})
+                for db in cfg.enabled_databases():
+                    try:
+                        rp.check_database(db.name)
+                        dbs.append({"name": db.name, "reachable": True, "server": version})
+                    except CommandError as e:
+                        dbs.append({"name": db.name, "reachable": False, "error": str(e)[:200]})
+                        issues.append({"severity": "error" if db.required else "warning", "code": "database_unreachable", "message": f"database {db.name}: {str(e)[:200]}"})
+            except CommandError as e:
+                issues.append({"severity": "error", "code": "postgresql_unreachable", "message": str(e)[:300]})
+    ok = not any(i["severity"] == "error" for i in issues)
+    ctx.put(result={"ok": ok, "revision": ctx.revision, "directories": dirs, "databases": dbs, "issues": issues})
+    for i in issues:
+        ctx.log("ERROR" if i["severity"] == "error" else "WARNING", f"preview {i['code']}: {i['message']}")
+    return "COMPLETED"
+
+
 def run_retention(ctx: JobContext) -> str:
     from ..services.retention import apply_retention
 
@@ -279,4 +349,5 @@ KINDS = {
     "repository_check": run_repository_check,
     "export": run_export,
     "retention": run_retention,
+    "source_preview": run_source_preview,
 }

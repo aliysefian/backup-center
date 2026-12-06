@@ -26,6 +26,7 @@ from ...models import (
     Snapshot,
     SnapshotFile,  # fmt: skip
     Source,
+    StorageRepository,
     Verification,
 )
 from ...models.base import utcnow
@@ -34,6 +35,7 @@ from ...schemas.api import JobOut, RecoveryIn, RepoCheckIn, RetentionApplyIn, Se
 from ...security import auth
 from ...services import jobs as jobsvc
 from ...services import retention as retsvc
+from ...services import setup_check
 from ...services import sources as srcsvc
 from ...storage.layout import MARKER, StorageError, check_storage, dir_size
 from ..deps import paginate
@@ -118,6 +120,7 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
                 "rpo_hours": rpo, "rpo_met": fresh, "rto_minutes": rto_target, "observed_rto_seconds": observed_rto,
                 "rto_met": None if rto_target is None or observed_rto is None else observed_rto <= rto_target * 60,
             },
+            "setup_issues": [i["code"] for i in setup_check.source_setup(s, src)["issues"]],
             "last_snapshot": {"file_count": last.file_count, "logical_size": last.logical_size, "storage_mode": last.storage_mode} if last else None,
             "last_drill": {"status": drill.status, "at": drill.finished_at or drill.started_at, "duration_seconds": (drill.details or {}).get("duration_s")} if drill else None,
         })  # fmt: skip
@@ -295,6 +298,15 @@ def storage(s: DB, p: auth.Viewer) -> dict:
         info["alerts"].append("storage mount unavailable or uninitialised")
     info["marker"] = MARKER
     return info
+
+
+@router.get("/storage/health", tags=["storage"])
+def storage_health_view(s: DB, p: auth.Viewer) -> dict:
+    """One view of every storage location: mount identity, capacity and single-failure-domain warnings."""
+    from ...services import setup_check
+
+    has_offsite = bool(s.scalar(select(func.count()).select_from(StorageRepository).where(StorageRepository.enabled.is_(True))))
+    return setup_check.storage_health(get_settings(), has_offsite)
 
 
 @router.get("/storage/retention/preview", tags=["storage"])

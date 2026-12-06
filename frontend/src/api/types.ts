@@ -283,6 +283,7 @@ export interface DashboardSource {
   last_failure: { job_id: string; at: string | null; error: Record<string, unknown> | null } | null;
   resources: { databases: number; directories: number };
   objectives: { rpo_hours: number; rpo_met: boolean; rto_minutes: number | null; observed_rto_seconds: number | null; rto_met: boolean | null };
+  setup_issues?: string[];
   last_snapshot: { file_count: number; logical_size: number; storage_mode: string } | null;
   last_drill: { status: string; at: string | null; duration_seconds: number | null } | null;
 }
@@ -470,6 +471,31 @@ export interface FileEntry {
   files?: number;
   sha256?: string | null;
   path?: string;
+}
+export interface SetupIssue {
+  severity: "error" | "warning" | "info";
+  code: string;
+  message: string;
+}
+export interface PreviewResult {
+  ok: boolean;
+  revision: number;
+  directories: { name: string; remote_path: string; files?: number; bytes?: number; excluded_files?: number; excluded_bytes?: number; top_level?: { name: string; files: number }[]; error?: string }[];
+  databases: { name: string; reachable: boolean; server?: string; error?: string }[];
+  issues: SetupIssue[];
+}
+export interface SourceSetup {
+  source_id: string;
+  revision: number;
+  preview: { job_id: string; state: string; finished_at: string | null; stale: boolean; ok: boolean | null; result: PreviewResult | null } | null;
+  coverage_confirmed: { by: string; at: string } | null;
+  issues: SetupIssue[];
+  complete: boolean;
+}
+export interface StorageHealth {
+  locations: { name: string; path: string; exists: boolean; marker: boolean; mount_point: string | null; free: number | null; total: number | null }[];
+  warnings: SetupIssue[];
+  ok: boolean;
 }
 export interface SnapshotInventory {
   snapshot_id: string;

@@ -38,6 +38,7 @@ Routine procedures for running Backup Center. Commands assume the checkout is th
 4. First run now: `docker compose exec worker backup-center run --source <id>`. A new source does not run until its next scheduled time otherwise.
 5. Read the result on the Integrity page; add application checks (`required_tables`, `min_row_counts`, `queries`) so level 5 is `passed`.
 6. Check the next scheduled time on Settings, Schedules.
+7. **Setup check** (Sources, the clipboard icon): run the coverage preview. It lists every configured directory read-only (`rsync --list-only`) and shows files, bytes, the top-level entries, **how many files your excludes hide**, database reachability and whether the restore server is older than the source's PostgreSQL. It reports a wrong or unreadable path, excludes that remove everything, and directory expectations that would already fail. When it finishes without errors, press *confirm coverage*: this records that an operator reviewed what is captured for the current configuration revision (any later edit asks again). The same dialog lists open items such as no offsite repository assigned or never tested. These are advisory: they never stop a backup or change the protection status.
 
 Editing an existing source (UI, admin) creates a new revision; running jobs keep the revision they started with. For YAML-managed sources edit the file and run `config import --overwrite` (this overwrites the stored configuration of every source in that file, including changes made in the UI). A source with jobs or snapshots cannot be deleted, only disabled.
 
@@ -131,6 +132,12 @@ Symptoms: `insufficient free space` job failures, `low_storage` alert, Overview 
 ## Restoring after host loss
 
 Follow [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md) section 6 (rebuild) and section 4 (recover data without the application). Restore `./secrets/restic_password` **before** running `init-storage.sh`.
+
+## Storage health and maintenance windows
+
+Storage, Storage health lists every location (data/metadata, verified, repositories, staging, quarantine, recovery, exports, logs) with its mount point, marker and free space, and warns about: a missing directory or marker (typically a mount that did not come up), low space, metadata and backups on the same filesystem, no metadata backup, no enabled offsite repository (all data on one host), and a reminder to keep the restic password, signing key and offsite key in off-host escrow (not checkable automatically).
+
+`BC_MAINTENANCE_WINDOW="01:00-05:00"` (application timezone, may wrap midnight) makes the scheduler start heavy jobs, retention with prune and repository checks, only inside the window. Manual runs and backups are never deferred, and an unset or malformed value means no restriction.
 
 ## Retention
 

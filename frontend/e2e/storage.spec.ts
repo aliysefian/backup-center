@@ -17,7 +17,13 @@ const preview = {
   remove: [{ id: "oldsnap-01", created_at: "2026-01-01T00:00:00Z", logical_size: 1_000_000 }],
   reclaim_logical_bytes: 1_000_000, reclaim_physical_estimate_bytes: null, note: "Exact reclaimed space is only known after pruning.",
 };
-const base = { "GET /storage": storage, "GET /sources": [sourceFixture()], "GET /storage/retention/preview": preview };
+const health = {
+  ok: false,
+  locations: [{ name: "verified", path: "/backups/verified", exists: true, marker: false, mount_point: "/backups", free: 700_000_000_000, total: 1_000_000_000_000 }],
+  warnings: [{ severity: "error", code: "no_marker", message: "verified: marker .backup-center-marker missing in /backups/verified (the mount may be absent or uninitialised)" },
+    { severity: "warning", code: "single_host", message: "No enabled offsite repository: all backup data is on this one host." }],
+};
+const base = { "GET /storage/health": health, "GET /storage": storage, "GET /sources": [sourceFixture()], "GET /storage/retention/preview": preview };
 
 test("storage shows paths, dedup, maintenance as never checked", async ({ page }) => {
   await mockApi(page, base);
@@ -45,4 +51,13 @@ test("operator cannot apply retention; mount problems are surfaced", async ({ pa
   await expect(page.getByText("Storage mount problem: marker missing")).toBeVisible();
   await expect(page.getByText("free space below threshold")).toBeVisible();
   await expect(page.getByRole("button", { name: /Apply retention/ })).toHaveCount(0);
+});
+
+test("storage health shows a missing mount marker and the single-host warning", async ({ page }) => {
+  await mockApi(page, base);
+  await page.goto("/storage");
+  const card = page.getByTestId("storage-health");
+  await expect(card.getByText("problem found")).toBeVisible();
+  await expect(card.getByText(/marker .backup-center-marker missing/)).toBeVisible();
+  await expect(card.getByText(/all backup data is on this one host/)).toBeVisible();
 });

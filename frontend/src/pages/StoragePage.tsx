@@ -11,6 +11,7 @@ import { Time } from "@/components/time";
 import { CopyButton } from "@/components/copy-button";
 import { GrowthChart } from "@/features/storage/growth-chart";
 import { RetentionCard } from "@/features/storage/retention";
+import { StorageHealthCard } from "@/features/storage/StorageHealthCard";
 import { formatBytes } from "@/lib/format";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { Link } from "react-router-dom";
@@ -89,6 +90,7 @@ function Content({ s }: { s: Storage }) {
         <CardHeader><CardTitle>Growth</CardTitle><span className="text-[11px] text-muted-foreground">Logical size of snapshots created per day</span></CardHeader>
         <CardContent><GrowthChart data={s.growth} /></CardContent>
       </Card>
+      <StorageHealthCard />
       <RetentionCard sources={sources.data ?? []} />
       <Card>
         <CardHeader><CardTitle>Retention policy and maintenance</CardTitle></CardHeader>

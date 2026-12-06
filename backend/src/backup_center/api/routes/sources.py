@@ -15,6 +15,7 @@ from ...providers.ssh.client import scan_host_key
 from ...schemas.api import JobOut, SourceIn, SourceOut
 from ...security import auth
 from ...services import jobs as jobsvc
+from ...services import setup_check as setupsvc
 from ...services import sources as srcsvc
 
 router = APIRouter(tags=["sources"])
@@ -122,6 +123,40 @@ def test_source(source_id: str, request: Request, s: DB, p: auth.Operator) -> Jo
         raise HTTPException(404, "source not found") from e
     auth.audit(s, p.name, "source.test", source_id, ip=auth.client_ip(request))
     return job
+
+
+@router.post("/sources/{source_id}/preview", response_model=JobOut, status_code=202)
+def preview_source(source_id: str, request: Request, s: DB, p: auth.Operator) -> Job:
+    """Read-only coverage preview as a worker job: files and databases a backup would capture, and what excludes would hide."""
+    try:
+        job = jobsvc.enqueue(s, source_id, kind="source_preview", trigger="api", requested_by=p.name)
+    except LookupError as e:
+        raise HTTPException(404, "source not found") from e
+    except jobsvc.ActiveJobExists as e:
+        raise HTTPException(409, "the source is busy with another job") from e
+    auth.audit(s, p.name, "source.preview", source_id, ip=auth.client_ip(request))
+    return job
+
+
+@router.get("/sources/{source_id}/setup")
+def source_setup_status(source_id: str, s: DB, p: auth.Viewer) -> dict:
+    src = s.get(Source, source_id)
+    if not src:
+        raise HTTPException(404, "source not found")
+    return setupsvc.source_setup(s, src)
+
+
+@router.post("/sources/{source_id}/coverage/confirm")
+def confirm_source_coverage(source_id: str, request: Request, s: DB, p: auth.Operator) -> dict:
+    src = s.get(Source, source_id)
+    if not src:
+        raise HTTPException(404, "source not found")
+    try:
+        value = setupsvc.confirm_coverage(s, src, p.name)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    auth.audit(s, p.name, "source.coverage.confirm", source_id, {"revision": src.revision}, auth.client_ip(request))
+    return value
 
 
 @router.post("/sources/discover-host-key")

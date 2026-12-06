@@ -463,6 +463,137 @@
     }
    }
   },
+  "/api/v1/sources/{source_id}/preview": {
+   "post": {
+    "tags": [
+     "sources"
+    ],
+    "summary": "Preview Source",
+    "description": "Read-only coverage preview as a worker job: files and databases a backup would capture, and what excludes would hide.",
+    "operationId": "preview_source_api_v1_sources__source_id__preview_post",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/sources/{source_id}/setup": {
+   "get": {
+    "tags": [
+     "sources"
+    ],
+    "summary": "Source Setup Status",
+    "operationId": "source_setup_status_api_v1_sources__source_id__setup_get",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Source Setup Status Api V1 Sources  Source Id  Setup Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/sources/{source_id}/coverage/confirm": {
+   "post": {
+    "tags": [
+     "sources"
+    ],
+    "summary": "Confirm Source Coverage",
+    "operationId": "confirm_source_coverage_api_v1_sources__source_id__coverage_confirm_post",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Confirm Source Coverage Api V1 Sources  Source Id  Coverage Confirm Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/sources/discover-host-key": {
    "post": {
     "tags": [
@@ -2693,6 +2824,30 @@
          "additionalProperties": true,
          "type": "object",
          "title": "Response Storage Api V1 Storage Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/storage/health": {
+   "get": {
+    "tags": [
+     "storage"
+    ],
+    "summary": "Storage Health View",
+    "description": "One view of every storage location: mount identity, capacity and single-failure-domain warnings.",
+    "operationId": "storage_health_view_api_v1_storage_health_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Storage Health View Api V1 Storage Health Get"
         }
        }
       }

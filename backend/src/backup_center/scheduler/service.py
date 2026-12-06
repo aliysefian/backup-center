@@ -20,6 +20,7 @@ from ..models import ACTIVE_STATES, CloudRecoveryJob, Heartbeat, Job, Lease, Rem
 from ..models.base import new_id, utcnow
 from ..monitoring import notify
 from ..services import jobs as jobsvc
+from ..services.setup_check import in_maintenance_window
 from .timeutil import next_occurrence_of_any
 
 log = logging.getLogger("scheduler")
@@ -136,7 +137,8 @@ class Scheduler:
                     continue
                 self._maybe(s, src.id, "connection_test", timedelta(hours=1), {})
                 first = s.scalar(select(func.min(Snapshot.created_at)).where(Snapshot.source_id == src.id))
-                for level, every in REPO_CHECKS:
+                window_open = in_maintenance_window(st, now)  # heavy jobs (full checks, prune) wait for the maintenance window
+                for level, every in REPO_CHECKS if window_open else ():
                     last_chk = s.scalar(select(func.max(Verification.started_at)).where(Verification.source_id == src.id, Verification.kind == "repository_check", Verification.level == level))
                     ref = max(x for x in (last_chk, first) if x is not None) if first is not None else None
                     # first check is due one interval after the first snapshot exists (a fresh install is not checked at once)
@@ -146,7 +148,7 @@ class Scheduler:
                 # retention runs after SCHEDULED backups only (manual / CLI runs never prune)
                 last_sched = s.scalar(select(func.max(Job.finished_at)).where(Job.source_id == src.id, Job.kind == "backup", Job.trigger == "scheduled", Job.state.in_(("COMPLETED", "COMPLETED_WITH_WARNINGS"))))
                 last_ret = s.scalar(select(func.max(Job.created_at)).where(Job.source_id == src.id, Job.kind == "retention"))
-                if last_sched is not None and (last_ret is None or last_sched > last_ret):
+                if window_open and last_sched is not None and (last_ret is None or last_sched > last_ret):
                     self._maybe(s, src.id, "retention", timedelta(0), {"prune": True}, force_due=False)
             for repo in s.scalars(select(StorageRepository).where(StorageRepository.enabled.is_(True))):
                 latest = s.scalars(select(ReplicationJob).where(ReplicationJob.repository_id == repo.id,

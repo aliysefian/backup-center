@@ -81,7 +81,10 @@ function SourcesCard({ d }: { d: Dashboard }) {
                     <Link to={`/jobs/${s.last_failure.job_id}`} className="ml-2 text-[11px] font-normal text-danger hover:underline">latest run failing</Link>
                   )}
                 </TableCell>
-                <TableCell><StatusBadge kind="protection" value={s.protection} /></TableCell>
+                <TableCell>
+                  <StatusBadge kind="protection" value={s.protection} />
+                  {!!s.setup_issues?.length && <Link to="/sources" className="mt-0.5 block text-[11px] text-warning hover:underline" title={s.setup_issues.join(", ")}>{s.setup_issues.length} setup item(s) open</Link>}
+                </TableCell>
                 <TableCell>
                   {s.last_verified_at ? (
                     s.last_snapshot_id ? <Link to={`/snapshots/${s.last_snapshot_id}`} className="hover:underline" title={formatDateTime(s.last_verified_at)}>{formatAge(s.last_verified_age_seconds)}</Link> : formatAge(s.last_verified_age_seconds)

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Play, Plus, PlugZap, Server, Trash2 } from "lucide-react";
+import { ClipboardCheck, Pencil, Play, Plus, PlugZap, Server, Trash2 } from "lucide-react";
 import { deleteSource, runBackup, testSource, useSources } from "@/api/queries";
 import type { Source } from "@/api/types";
 import { useAuth } from "@/lib/auth";
@@ -19,6 +19,7 @@ import { Time } from "@/components/time";
 import { Hint } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/toast";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { SetupCheck } from "@/features/sources/SetupCheck";
 
 function SecretChips({ s }: { s: Source }) {
   const items: [string, boolean | undefined][] = [["key", s.secrets.private_key_present], ["host key", s.secrets.known_hosts_present]];
@@ -44,6 +45,7 @@ export default function SourcesPage() {
   const { toast } = useToast();
   const q = useSources();
   const [toDelete, setToDelete] = React.useState<Source | null>(null);
+  const [setupFor, setSetupFor] = React.useState<Source | null>(null);
   const [actionError, setActionError] = React.useState<unknown>(null);
   const isAdmin = can("admin");
   const isOp = can("operator");
@@ -123,6 +125,7 @@ export default function SourcesPage() {
                           <div className="flex justify-end gap-1">
                             <Button size="icon" variant="ghost" aria-label={`Run backup for ${s.name}`} title={isOp ? "Run backup" : "Requires operator role"} disabled={!isOp || !s.enabled || run.isPending} onClick={() => run.mutate(s.id)}><Play /></Button>
                             <Button size="icon" variant="ghost" aria-label={`Test connection for ${s.name}`} title={isOp ? "Test connection" : "Requires operator role"} disabled={!isOp || test.isPending} onClick={() => test.mutate(s.id)}><PlugZap /></Button>
+                            <Button size="icon" variant="ghost" aria-label={`Setup check for ${s.name}`} title="Preview coverage and review setup" onClick={() => setSetupFor(s)}><ClipboardCheck /></Button>
                             <Button size="icon" variant="ghost" aria-label={`Edit ${s.name}`} title={isAdmin ? "Edit" : "Requires admin role"} disabled={!isAdmin} onClick={() => navigate(`/sources/${s.id}/edit`)}><Pencil /></Button>
                             <Button size="icon" variant="ghost" aria-label={`Delete ${s.name}`} title={isAdmin ? "Delete" : "Requires admin role"} disabled={!isAdmin} onClick={() => setToDelete(s)}><Trash2 /></Button>
                           </div>
@@ -136,6 +139,7 @@ export default function SourcesPage() {
           )
         }
       </QueryState>
+      {setupFor && <SetupCheck sourceId={setupFor.id} name={setupFor.name} onClose={() => setSetupFor(null)} />}
       <ConfirmDialog
         open={!!toDelete}
         onOpenChange={(o) => !o && setToDelete(null)}
