@@ -283,6 +283,7 @@ export interface DashboardSource {
   last_failure: { job_id: string; at: string | null; error: Record<string, unknown> | null } | null;
   resources: { databases: number; directories: number };
   objectives: { rpo_hours: number; rpo_met: boolean; rto_minutes: number | null; observed_rto_seconds: number | null; rto_met: boolean | null };
+  last_snapshot: { file_count: number; logical_size: number; storage_mode: string } | null;
   last_drill: { status: string; at: string | null; duration_seconds: number | null } | null;
 }
 export interface Alert {
@@ -389,8 +390,10 @@ export interface RetentionPreview {
   policy: RetentionConfig;
   blocked: boolean;
   blocked_reason: string | null;
-  keep: { id: string; created_at: string; reasons: string[] }[];
-  remove: { id: string; created_at: string; logical_size: number }[];
+  keep: { id: string; created_at: string; reasons: string[]; offsite?: string[] }[];
+  remove: { id: string; created_at: string; logical_size: number; offsite?: string[]; only_copy?: boolean }[];
+  warnings?: string[];
+  suspect_snapshots?: string[];
   reclaim_logical_bytes: number;
   reclaim_physical_estimate_bytes: number | null;
   note: string;
@@ -452,7 +455,27 @@ export interface FileEntry {
   sha256?: string | null;
   path?: string;
 }
+export interface SnapshotInventory {
+  snapshot_id: string;
+  storage_mode: string;
+  file_count: number;
+  logical_size: number;
+  indexed_files: number;
+  resources: { name: string; files: number; bytes: number }[];
+  storage_note: string;
+}
+export interface RetentionJobResult {
+  maintenance?: boolean;
+  removed: string[];
+  kept: number;
+  pruned: boolean;
+  removed_details?: { id: string; created_at: string; logical_size: number; only_copy: boolean }[];
+  reclaimed_logical_bytes?: number;
+  preceding_backup?: { job_id: string; finished_at: string | null; trigger: string; snapshot_id: string | null; state: string } | null;
+  suspect_snapshots?: string[];
+}
 export interface FileListing {
+  empty_reason?: string;
   prefix: string;
   items: FileEntry[];
   total: number;

@@ -46,6 +46,25 @@ def _active_protect(s, source_id: str) -> set[str]:  # noqa: ANN001
     return ids
 
 
+def _offsite_copies(s, snapshot_ids: list[str]) -> dict[str, list[str]]:  # noqa: ANN001
+    """snapshot id -> names of the repositories holding a completed (read-back verified) copy."""
+    out: dict[str, list[str]] = {}
+    if not snapshot_ids:
+        return out
+    rows = s.execute(select(ReplicationJob.snapshot_id, StorageRepository.name).join(StorageRepository, StorageRepository.id == ReplicationJob.repository_id).where(
+        ReplicationJob.snapshot_id.in_(snapshot_ids), ReplicationJob.state == "COMPLETED"))
+    for sid, name in rows:
+        out.setdefault(sid, []).append(name)
+    return out
+
+
+def _preview_warnings(remove: list, copies: dict[str, list[str]]) -> list[str]:
+    only = [x for x in remove if not copies.get(x.id)]
+    if not only:
+        return []
+    return [f"{len(only)} of {len(remove)} snapshot(s) to be removed have no completed offsite copy: removing them destroys the only copy of those points in time."]
+
+
 def preview(st: Settings, source_id: str) -> dict[str, Any]:
     with session_scope() as s:
         src = s.get(Source, source_id)
@@ -58,6 +77,7 @@ def preview(st: Settings, source_id: str) -> dict[str, Any]:
         )  # fmt: skip
         by_id = {x.id: x for x in snaps}
         remove = [by_id[i] for i in plan.remove]
+        copies = _offsite_copies(s, [x.id for x in snaps])
         phys = 0
         if st.storage_mode == "filesystem":
             for x in remove:
@@ -70,8 +90,9 @@ def preview(st: Settings, source_id: str) -> dict[str, Any]:
             "suspect_snapshots": [x.id for x in snaps if (x.verification or {}).get("expectations", {}).get("status") == "suspect"],
             "blocked": bool(in_flight),
             "blocked_reason": "a backup commit is in progress" if in_flight else None,
-            "keep": [{"id": i, "created_at": by_id[i].created_at.isoformat(), "reasons": r} for i, r in plan.keep.items() if i in by_id],
-            "remove": [{"id": x.id, "created_at": x.created_at.isoformat(), "logical_size": x.logical_size} for x in remove],
+            "keep": [{"id": i, "created_at": by_id[i].created_at.isoformat(), "reasons": r, "offsite": copies.get(i, [])} for i, r in plan.keep.items() if i in by_id],
+            "remove": [{"id": x.id, "created_at": x.created_at.isoformat(), "logical_size": x.logical_size, "offsite": copies.get(x.id, []), "only_copy": not copies.get(x.id)} for x in remove],
+            "warnings": _preview_warnings(remove, copies),
             "reclaim_logical_bytes": sum(x.logical_size for x in remove),
             "reclaim_physical_estimate_bytes": phys if st.storage_mode == "filesystem" else None,
             "note": (
@@ -86,6 +107,7 @@ def apply_retention(st: Settings, source_id: str, *, actor: str, prune: bool = T
     if pv["blocked"]:
         raise RuntimeError(pv["blocked_reason"])
     ids = [r["id"] for r in pv["remove"]]
+    details = {r["id"]: r for r in pv["remove"]}
     removed: list[str] = []
     restic_removed = False
     for sid in ids:
@@ -120,4 +142,16 @@ def apply_retention(st: Settings, source_id: str, *, actor: str, prune: bool = T
         Restic(st.repositories_dir / source_id, st).prune()
         pruned = True
         log("INFO", "repository pruned")
-    return {"removed": removed, "pruned": pruned, "kept": len(pv["keep"])}
+    return {
+        "removed": removed, "pruned": pruned, "kept": len(pv["keep"]), "maintenance": True,
+        "removed_details": [{"id": i, "created_at": details[i]["created_at"], "logical_size": details[i]["logical_size"], "only_copy": details[i]["only_copy"]} for i in removed],
+        "reclaimed_logical_bytes": sum(details[i]["logical_size"] for i in removed), "preceding_backup": _preceding_backup(source_id),
+        "suspect_snapshots": pv.get("suspect_snapshots", []),
+    }
+
+
+def _preceding_backup(source_id: str) -> dict[str, Any] | None:
+    """The newest successful backup before this maintenance run: retention itself never creates a snapshot."""
+    with session_scope() as s:
+        j = s.scalars(select(Job).where(Job.source_id == source_id, Job.kind == "backup", Job.state.in_(("COMPLETED", "COMPLETED_WITH_WARNINGS"))).order_by(Job.finished_at.desc())).first()
+        return {"job_id": j.id, "finished_at": j.finished_at.isoformat() if j.finished_at else None, "trigger": j.trigger, "snapshot_id": j.snapshot_id, "state": j.state} if j else None

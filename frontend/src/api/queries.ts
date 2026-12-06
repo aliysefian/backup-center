@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import type {
-  AppSettings, AuditEntry, Compare, Dashboard, FileListing, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
+  AppSettings, AuditEntry, Compare, Dashboard, FileListing, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
   RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
 } from "./types";
 import { ACTIVE_STATES } from "./types";
@@ -47,6 +47,9 @@ export const useSnapshotManifest = (id: string | undefined, enabled = true) =>
   useQuery({ queryKey: ["snapshot", id, "manifest"], queryFn: () => api.get<Manifest>(`/snapshots/${id}/manifest`), enabled: !!id && enabled, retry: false });
 export const useSnapshotReport = (id: string | undefined, enabled = true) =>
   useQuery({ queryKey: ["snapshot", id, "report"], queryFn: () => api.get<Record<string, unknown>>(`/snapshots/${id}/report`), enabled: !!id && enabled, retry: false });
+export const useSnapshotInventory = (id: string | undefined) =>
+  useQuery({ queryKey: ["snapshot", id, "inventory"], queryFn: () => api.get<SnapshotInventory>(`/snapshots/${id}/inventory`), enabled: !!id });
+
 export const useSnapshotFiles = (id: string | undefined, prefix: string, q: string, page = 1, enabled = true) =>
   useQuery({
     queryKey: ["snapshot", id, "files", prefix, q, page],

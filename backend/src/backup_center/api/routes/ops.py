@@ -117,6 +117,7 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
                 "rpo_hours": rpo, "rpo_met": fresh, "rto_minutes": rto_target, "observed_rto_seconds": observed_rto,
                 "rto_met": None if rto_target is None or observed_rto is None else observed_rto <= rto_target * 60,
             },
+            "last_snapshot": {"file_count": last.file_count, "logical_size": last.logical_size, "storage_mode": last.storage_mode} if last else None,
             "last_drill": {"status": drill.status, "at": drill.finished_at or drill.started_at, "duration_seconds": (drill.details or {}).get("duration_s")} if drill else None,
         })  # fmt: skip
     active = s.scalars(select(Job).where(Job.state.in_(ACTIVE_STATES), Job.kind != "connection_test")).all()

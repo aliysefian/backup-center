@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
@@ -89,7 +89,36 @@ def browse(snap_id: str, s: DB, p: auth.Viewer, prefix: str = "", q: str | None 
             entries[name] = {"name": name, "type": "file", "size": size, "sha256": sha, "path": path}
     ordered = sorted(entries.values(), key=lambda e: (e["type"] != "dir", e["name"]))
     total = len(ordered)
-    return {"prefix": prefix, "items": ordered[(page - 1) * page_size : page * page_size], "total": total, "page": page, "page_size": page_size}
+    out = {"prefix": prefix, "items": ordered[(page - 1) * page_size : page * page_size], "total": total, "page": page, "page_size": page_size}
+    if total == 0:
+        out["empty_reason"] = _empty_reason(s, snap_id, prefix, q)
+    return out
+
+
+def _empty_reason(s: Session, snap_id: str, prefix: str, q: str | None) -> str:
+    """Say why a browse or search found nothing, so an empty result is never mistaken for a lost backup."""
+    indexed = s.scalar(select(func.count()).select_from(SnapshotFile).where(SnapshotFile.snapshot_id == snap_id)) or 0
+    if indexed == 0:
+        return "This snapshot has no indexed files. The index is built from the signed manifest when the backup is published; a snapshot that captured nothing, or whose index was lost, shows nothing here. Check its manifest and report."
+    if q:
+        return f"No path among the {indexed} indexed files contains '{q}'. Search matches file paths (case-insensitive substring), not file contents, and only inside the current folder when one is open."
+    return f"Nothing is recorded under '{prefix}' in this snapshot ({indexed} files are indexed elsewhere)."
+
+
+@router.get("/snapshots/{snap_id}/inventory")
+def inventory(snap_id: str, s: DB, p: auth.Viewer) -> dict:
+    """Top-level contents of a snapshot (databases and each directory) with file counts and sizes."""
+    snap = _get(s, snap_id)
+    rows = s.execute(select(SnapshotFile.resource, func.count(), func.coalesce(func.sum(SnapshotFile.size_bytes), 0)).where(SnapshotFile.snapshot_id == snap_id).group_by(SnapshotFile.resource).order_by(SnapshotFile.resource)).all()
+    resources = [{"name": r, "files": int(n), "bytes": int(b)} for r, n, b in rows]
+    return {
+        "snapshot_id": snap.id, "storage_mode": snap.storage_mode, "file_count": snap.file_count, "logical_size": snap.logical_size,
+        "indexed_files": sum(r["files"] for r in resources), "resources": resources,
+        "storage_note": (
+            "Content is stored deduplicated and encrypted in the restic repository under repositories/; the verified/ directory only holds the signed manifest, checksums and reports for this snapshot."
+            if snap.storage_mode == "restic" else "Files are stored as plain files under verified/ for this snapshot."
+        ),
+    }
 
 
 @router.get("/snapshots/{snap_id}/download")

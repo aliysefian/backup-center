@@ -143,6 +143,8 @@ Retention is configured per source (`daily`, `weekly`, `monthly`, `yearly`; defa
 * Counts are periods that have snapshots, not calendar spans: after a gap of 10 days, `daily: 14` still keeps 14 snapshots, reaching back further than 14 days.
 * Quarantined data never is a snapshot and is not subject to retention.
 
+**What the UI shows.** The retention preview lists full snapshot IDs, why each kept snapshot is kept, which repositories hold a read-back verified offsite copy of each snapshot, and a red warning when a snapshot to be removed has **no** offsite copy (removing it destroys the only copy of that point in time). A finished retention job is labelled *maintenance* and shows the scheduled backup it followed, the snapshots expired, their logical size and the same only-copy warning; it never means a new backup was created. A snapshot page shows its top-level contents (each database and directory with file count and size), where the data lives (restic keeps content in `repositories/`, `verified/` holds only manifests, checksums and reports) and, when a file search finds nothing, the reason (no indexed files, or no path contains the text; search is by path, not by file content).
+
 **Dry run** (changes nothing):
 
 ```bash

@@ -86,6 +86,7 @@ function SourcesCard({ d }: { d: Dashboard }) {
                   {s.last_verified_at ? (
                     s.last_snapshot_id ? <Link to={`/snapshots/${s.last_snapshot_id}`} className="hover:underline" title={formatDateTime(s.last_verified_at)}>{formatAge(s.last_verified_age_seconds)}</Link> : formatAge(s.last_verified_age_seconds)
                   ) : <span className="text-muted-foreground">never</span>}
+                  {s.last_snapshot && <div className="text-[11px] text-muted-foreground">{s.last_snapshot.file_count.toLocaleString()} files · {formatBytes(s.last_snapshot.logical_size)}</div>}
                 </TableCell>
                 <TableCell><StatusBadge kind="verify" value={s.restore_test_status} /></TableCell>
                 <TableCell className="hidden xl:table-cell text-xs" data-testid={`objectives-${s.id}`}>

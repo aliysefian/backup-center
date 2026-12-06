@@ -1292,6 +1292,51 @@
     }
    }
   },
+  "/api/v1/snapshots/{snap_id}/inventory": {
+   "get": {
+    "tags": [
+     "snapshots"
+    ],
+    "summary": "Inventory",
+    "description": "Top-level contents of a snapshot (databases and each directory) with file counts and sizes.",
+    "operationId": "inventory_api_v1_snapshots__snap_id__inventory_get",
+    "parameters": [
+     {
+      "name": "snap_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Snap Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Inventory Api V1 Snapshots  Snap Id  Inventory Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/snapshots/{snap_id}/download": {
    "get": {
     "tags": [

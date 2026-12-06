@@ -15,7 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Pill } from "@/components/status";
 import { Time } from "@/components/time";
 import { useAuth } from "@/lib/auth";
-import { formatBytes, shortId } from "@/lib/format";
+import { formatBytes } from "@/lib/format";
 
 export function RetentionCard({ sources }: { sources: Source[] }) {
   const { can } = useAuth();
@@ -56,6 +56,10 @@ export function RetentionCard({ sources }: { sources: Source[] }) {
               Policy: <span className="font-medium">{d.policy.daily} daily, {d.policy.weekly} weekly, {d.policy.monthly} monthly, {d.policy.yearly} yearly</span>. Pinned snapshots are always kept.
             </p>
             <p className="rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">Dry run only. {d.note}</p>
+            {(d.warnings ?? []).map((w) => <p key={w} role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-2 text-xs font-medium text-danger">{w}</p>)}
+            {d.suspect_snapshots && d.suspect_snapshots.length > 0 && (
+              <p className="text-xs text-warning">{d.suspect_snapshots.length} snapshot(s) were flagged by completeness checks and are ignored as a basis for pruning.</p>
+            )}
             {d.blocked && <p role="alert" className="text-xs font-medium text-warning">Blocked: {d.blocked_reason}</p>}
             <div className="grid gap-3 md:grid-cols-2">
               <div>
@@ -64,8 +68,8 @@ export function RetentionCard({ sources }: { sources: Source[] }) {
                   {d.keep.length === 0 && <li className="p-2 text-muted-foreground">Nothing</li>}
                   {d.keep.map((k) => (
                     <li key={k.id} className="flex items-center justify-between gap-2 px-2 py-1">
-                      <span><span className="font-mono">{shortId(k.id)}</span> <Time value={k.created_at} /></span>
-                      <span className="flex flex-wrap justify-end gap-1">{k.reasons.map((r) => <Pill key={r}>{r}</Pill>)}</span>
+                      <span className="min-w-0"><span className="break-all font-mono" title={k.id}>{k.id}</span> <Time value={k.created_at} /></span>
+                      <span className="flex flex-wrap justify-end gap-1">{k.reasons.map((r) => <Pill key={r}>{r}</Pill>)}{(k.offsite ?? []).length > 0 && <Pill tone="info">offsite: {k.offsite!.join(", ")}</Pill>}</span>
                     </li>
                   ))}
                 </ul>
@@ -76,8 +80,11 @@ export function RetentionCard({ sources }: { sources: Source[] }) {
                   {d.remove.length === 0 && <li className="p-2 text-muted-foreground">Nothing to remove</li>}
                   {d.remove.map((r) => (
                     <li key={r.id} className="flex items-center justify-between gap-2 px-2 py-1">
-                      <span><span className="font-mono">{shortId(r.id)}</span> <Time value={r.created_at} /></span>
-                      <span className="text-muted-foreground">{formatBytes(r.logical_size)}</span>
+                      <span className="min-w-0"><span className="break-all font-mono" title={r.id}>{r.id}</span> <Time value={r.created_at} /></span>
+                      <span className="flex flex-wrap items-center justify-end gap-1 text-muted-foreground">
+                        {formatBytes(r.logical_size)}
+                        {r.only_copy ? <Pill tone="danger">no offsite copy</Pill> : <Pill tone="success">offsite: {(r.offsite ?? []).join(", ")}</Pill>}
+                      </span>
                     </li>
                   ))}
                 </ul>

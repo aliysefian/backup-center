@@ -2,7 +2,7 @@ import * as React from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileText, Folder, FolderOpen, Home, Pin, PinOff, ShieldCheck, TestTube2, Upload, Search, XCircle, CheckCircle2 } from "lucide-react";
-import { exportSnapshot, pinSnapshot, useCompare, useSnapshot, useSnapshotFiles, useSnapshotManifest, useSnapshotReport, useSnapshots, verifySnapshot } from "@/api/queries";
+import { exportSnapshot, pinSnapshot, useCompare, useSnapshot, useSnapshotFiles, useSnapshotInventory, useSnapshotManifest, useSnapshotReport, useSnapshots, verifySnapshot } from "@/api/queries";
 import { ApiError, api } from "@/api/client";
 import type { Job } from "@/api/types";
 import { useAuth } from "@/lib/auth";
@@ -28,6 +28,31 @@ import { formatBytes, formatDateTime, formatNumber, humanize, shortId } from "@/
 import { cn } from "@/lib/utils";
 import { VerificationChips } from "./chips";
 import { snapshotStatusTone } from "./SnapshotsList";
+
+function Inventory({ snapshotId }: { snapshotId: string }) {
+  const inv = useSnapshotInventory(snapshotId);
+  if (!inv.data) return null;
+  const d = inv.data;
+  return (
+    <div data-testid="snapshot-inventory">
+      <h2 className="mb-1 mt-4">Contents</h2>
+      <p className="text-xs">{formatNumber(d.indexed_files)} files, {formatBytes(d.logical_size)} · <Link className="text-primary hover:underline" to={`?tab=files`}>Browse files</Link></p>
+      {d.resources.length === 0 ? (
+        <p className="text-xs text-warning">No files are recorded for this snapshot.</p>
+      ) : (
+        <ul className="mt-1 divide-y rounded-md border text-xs">
+          {d.resources.map((r) => (
+            <li key={r.name} className="flex items-center justify-between gap-2 px-2 py-1">
+              <span className="font-mono">{r.name}</span>
+              <span className="text-muted-foreground">{formatNumber(r.files)} files · {formatBytes(r.bytes)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-1 max-w-2xl text-xs text-muted-foreground">{d.storage_note}</p>
+    </div>
+  );
+}
 
 export default function SnapshotDetailView() {
   const { id } = useParams();
@@ -136,6 +161,7 @@ export default function SnapshotDetailView() {
                 <KV k="Source"><Link className="text-primary hover:underline" to="/sources">{s.source_id}</Link></KV>
                 <KV k="Job"><Link className="font-mono text-primary hover:underline" to={`/jobs/${s.job_id}`}>{shortId(s.job_id)}</Link></KV>
               </dl>
+              <Inventory snapshotId={s.id} />
               <h2 className="mb-1 mt-4">Verification</h2>
               <VerificationChips snapshot={s} />
               <h2 className="mb-1 mt-4">Destinations</h2>
@@ -221,7 +247,7 @@ function FileBrowser({ snapshotId, canDownload, canExport, onExportPath }: { sna
       ) : q.isError ? (
         <div className="p-3"><ErrorPanel error={q.error} onRetry={() => void q.refetch()} /></div>
       ) : q.data.items.length === 0 ? (
-        <EmptyState icon={FolderOpen} title={dq ? "No files match your search" : "This folder is empty"} />
+        <EmptyState icon={FolderOpen} title={dq ? "No files match your search" : "This folder is empty"} description={q.data.empty_reason} />
       ) : (
         <>
           <Table>
