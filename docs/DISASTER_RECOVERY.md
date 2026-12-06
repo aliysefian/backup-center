@@ -186,7 +186,7 @@ Opt-in and off by default. Mount a directory that is **not** under `data/` (idea
 | `BC_METADATA_BACKUP_INTERVAL_HOURS` | `24` | the scheduler takes a new backup when the newest is older |
 | `BC_METADATA_BACKUP_KEEP` | `14` | number of archives kept |
 
-Each backup uses the SQLite online backup API (safe while the stack runs), is checked with `PRAGMA integrity_check`, and is encrypted with AES-256-GCM using the **offsite key** (`offsite_key`), so that key's escrow ([section 2](#2-secrets-and-escrow)) is also what protects these backups. If the key is unreadable the feature does nothing and the alert `metadata_backup_stale` fires; the application itself is unaffected. The same alert fires when no backup is newer than twice the interval.
+Each backup uses the SQLite online backup API (safe while the stack runs), is checked with `PRAGMA integrity_check`, and is encrypted with AES-256-GCM using the **offsite key** (`offsite_key`), so that key's escrow ([section 2](#2-secrets-to-escrow)) is also what protects these backups. If the key is unreadable the feature does nothing and the alert `metadata_backup_stale` fires; the application itself is unaffected. The same alert fires when no backup is newer than twice the interval.
 
 ```bash
 docker compose exec worker backup-center admin backup-metadata        # take one now
