@@ -67,6 +67,7 @@ function SourcesCard({ d }: { d: Dashboard }) {
               <TableHead>Protection</TableHead>
               <TableHead>Last backup</TableHead>
               <TableHead>Restore test</TableHead>
+              <TableHead className="hidden xl:table-cell">Objectives</TableHead>
               <TableHead className="hidden md:table-cell">Next run</TableHead>
               <TableHead className="hidden lg:table-cell">Connection</TableHead>
             </TableRow>
@@ -87,6 +88,15 @@ function SourcesCard({ d }: { d: Dashboard }) {
                   ) : <span className="text-muted-foreground">never</span>}
                 </TableCell>
                 <TableCell><StatusBadge kind="verify" value={s.restore_test_status} /></TableCell>
+                <TableCell className="hidden xl:table-cell text-xs" data-testid={`objectives-${s.id}`}>
+                  <div className={s.objectives.rpo_met ? "" : "text-danger"}>RPO {s.objectives.rpo_hours}h {s.objectives.rpo_met ? "met" : "missed"}</div>
+                  <div className={s.objectives.rto_met === false ? "text-danger" : "text-muted-foreground"}>
+                    {s.objectives.observed_rto_seconds == null ? "RTO not measured" : `RTO ${Math.round(s.objectives.observed_rto_seconds)}s${s.objectives.rto_minutes ? ` of ${s.objectives.rto_minutes}m` : ""}`}
+                  </div>
+                  <div className={s.last_drill?.status === "failed" ? "text-danger" : "text-muted-foreground"}>
+                    {s.last_drill ? `Offsite drill ${s.last_drill.status}${s.last_drill.at ? ` · ${formatAge((Date.now() - new Date(s.last_drill.at).getTime()) / 1000)}` : ""}` : "No offsite drill yet"}
+                  </div>
+                </TableCell>
                 <TableCell className="hidden md:table-cell">{s.next_run_at ? <Time value={s.next_run_at} /> : <span className="text-muted-foreground">not scheduled</span>}</TableCell>
                 <TableCell className="hidden lg:table-cell"><StatusBadge kind="health" value={s.health} /></TableCell>
               </TableRow>

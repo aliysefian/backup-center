@@ -403,6 +403,12 @@ export function SourceWizard({ source }: { source?: Source }) {
                   {timezones.map((t) => <option key={t} value={t} />)}
                 </datalist>
               </Field>
+              <Field label="Recovery point objective (hours)" htmlFor="obj-rpo" error={err("objectives.rpo_hours")} hint="Alert and mark at risk when the newest verified backup is older than this. Empty = the global freshness threshold.">
+                <Input id="obj-rpo" inputMode="numeric" {...register("objectives.rpo_hours")} />
+              </Field>
+              <Field label="Recovery time objective (minutes)" htmlFor="obj-rto" error={err("objectives.rto_minutes")} hint="Compared with the measured restore-test duration. Empty = not tracked.">
+                <Input id="obj-rto" inputMode="numeric" {...register("objectives.rto_minutes")} />
+              </Field>
               <Field label="If a run was missed" htmlFor="sch-mf">
                 <NativeSelect id="sch-mf" {...register("schedule.misfire_policy")}>
                   <option value="run_once">Run once when back online</option>

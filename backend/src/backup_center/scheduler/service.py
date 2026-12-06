@@ -114,15 +114,17 @@ class Scheduler:
         # (SQLite has a single writer; that would deadlock against ourselves until busy_timeout expires).
         alerts: list[tuple[str, str, str, str]] = []
         resolve: list[str] = []
+        offsite_state: list[tuple[str, str, str, bool]] = []  # (dedup key, title, body, stale)
         with session_scope() as s:
             sources = s.scalars(select(Source).where(Source.enabled.is_(True))).all()
             for src in sources:
                 cfg = SourceConfig.from_stored(src.config)
                 last = s.scalar(select(func.max(Snapshot.created_at)).where(Snapshot.source_id == src.id))
-                if last is not None and (now - last) > timedelta(hours=st.freshness_hours) and cfg.schedule.enabled:
+                rpo = timedelta(hours=cfg.rpo_hours(st.freshness_hours))  # per-source recovery point objective
+                if last is not None and (now - last) > rpo and cfg.schedule.enabled:
                     alerts.append(("missing_backup", f"No verified backup of {cfg.name} for {int((now - last).total_seconds() // 3600)}h",
                                    "The last verified backup is older than the freshness threshold.", src.id))  # fmt: skip
-                elif last is None and cfg.schedule.enabled and (now - src.created_at) > timedelta(hours=st.freshness_hours):
+                elif last is None and cfg.schedule.enabled and (now - src.created_at) > rpo:
                     alerts.append(("missing_backup", f"{cfg.name} has never had a verified backup",
                                    f"Source created {src.created_at:%Y-%m-%d %H:%M} UTC; no verified snapshot exists yet.", src.id))  # fmt: skip
                 elif last is not None:
@@ -151,6 +153,15 @@ class Scheduler:
                 imported = s.scalars(select(RemoteRecoveryPoint).where(RemoteRecoveryPoint.repository_id == repo.id)
                     .order_by(RemoteRecoveryPoint.imported_at.desc()).limit(1)).first()
                 snapshot_id = latest.snapshot_id if latest else imported.snapshot_id if imported else None
+                assigned = [x for x in sources if (repo.assignments or {}).get(x.id)]
+                if assigned:
+                    # an offsite copy may lag the local backup, but not by more than twice the loosest assigned objective
+                    limit = timedelta(hours=2 * max(SourceConfig.from_stored(x.config).rpo_hours(st.freshness_hours) for x in assigned))
+                    newest = latest.finished_at if latest else None
+                    stale = now - (newest or repo.created_at) > limit  # a new repository gets the full limit for its first copy
+                    since = f"{int((now - newest).total_seconds() // 3600)}h ago" if newest else "never"
+                    offsite_state.append((f"offsite_stale:{repo.id}", f"Offsite copy to {repo.name} is stale",
+                                          f"The newest completed offsite copy finished {since}; the limit is {int(limit.total_seconds() // 3600)}h.", stale))
                 first = latest.finished_at if latest else imported.imported_at if imported else None
                 if not snapshot_id or not first:
                     continue
@@ -164,6 +175,11 @@ class Scheduler:
             notify.notify(event, title, body, source_id=sid)
         for key in resolve:
             notify.resolve(key)
+        for key, title, body, stale in offsite_state:
+            if stale:
+                notify.notify("offsite_stale", title, body, dedup_key=key)
+            else:
+                notify.resolve(key)
         self._storage_alerts()
         self._metadata_backup()
         self._cleanup()

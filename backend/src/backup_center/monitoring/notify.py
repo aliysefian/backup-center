@@ -22,7 +22,7 @@ log = logging.getLogger("notify")
 EVENTS = {
     "backup_success": "info", "backup_failed": "error", "checksum_mismatch": "critical", "restore_failed": "critical",
     "missing_backup": "error", "low_storage": "warning", "source_unreachable": "error", "repository_corruption": "critical",
-    "offsite_replication_failed": "error", "offsite_recovery_failed": "critical", "metadata_backup_stale": "error",
+    "offsite_replication_failed": "error", "offsite_recovery_failed": "critical", "metadata_backup_stale": "error", "offsite_stale": "error",
 }  # fmt: skip
 
 DEFAULT_POLICY: dict[str, Any] = {

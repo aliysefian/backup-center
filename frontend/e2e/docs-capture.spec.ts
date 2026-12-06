@@ -26,7 +26,7 @@ const routes = {
   "GET /dashboard": dashboardFixture({
     sources: [{ id: source.id, name: source.name, protection: "protected", last_verified_at: snapshot.created_at, last_verified_age_seconds: 3600,
       last_snapshot_id: snapshot.id, restore_test_status: "passed", next_run_at: "2026-12-02T03:00:00Z", health: "ok", failing: false,
-      last_failure: null, resources: { databases: 1, directories: 1 } }],
+      last_failure: null, resources: { databases: 1, directories: 1 }, objectives: { rpo_hours: 30, rpo_met: true, rto_minutes: null, observed_rto_seconds: null, rto_met: null }, last_drill: null }],
     recent_failures: [],
   }),
   "GET /sources": [source],

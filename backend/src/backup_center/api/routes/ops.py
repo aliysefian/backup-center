@@ -83,15 +83,25 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
         cfg = SourceConfig.from_stored(src.config)
         last = s.scalars(select(Snapshot).where(Snapshot.source_id == src.id, Snapshot.status != "expired").order_by(Snapshot.created_at.desc())).first()
         age = (now - last.created_at).total_seconds() if last else None
-        fresh = age is not None and age < st.freshness_hours * 3600
+        rpo = cfg.rpo_hours(st.freshness_hours)
+        fresh = age is not None and age < rpo * 3600
         v = last.verification if last else {}
         recoverable = v.get("restore_test_status")
         last_failure = s.scalars(select(Job).where(Job.source_id == src.id, Job.kind == "backup", Job.state.in_(("FAILED", "QUARANTINED"))).order_by(Job.created_at.desc())).first()
         latest_job = s.scalars(select(Job).where(Job.source_id == src.id, Job.kind == "backup").order_by(Job.created_at.desc())).first()
         failing = bool(latest_job and latest_job.state in ("FAILED", "QUARANTINED", "RETRYING"))
+        drills = s.scalars(select(Verification).where(Verification.source_id == src.id, Verification.kind == "recovery_drill").order_by(Verification.started_at.desc()).limit(1)).all()
+        drill = drills[0] if drills else None
+        drill_failed = bool(drill and drill.status == "failed")
+        rt = s.scalars(select(Verification).where(Verification.source_id == src.id, Verification.kind == "restore_test", Verification.status == "passed").order_by(Verification.started_at.desc()).limit(1)).first()
+        observed_rto = None
+        if rt and rt.details:
+            durs = [r.get("duration_s") or r.get("restore_duration_s") for r in rt.details.get("results", [])]
+            observed_rto = round(sum(d for d in durs if d), 1) if any(durs) else None
+        rto_target = cfg.objectives.rto_minutes
         if last is None:
             protection = "unprotected"
-        elif not fresh or failing:
+        elif not fresh or failing or drill_failed:
             protection = "at_risk"
         elif recoverable != "passed":
             protection = "unproven"  # fresh but not proven recoverable: never shown as green
@@ -103,6 +113,11 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
             "next_run_at": src.next_run_at if cfg.schedule.enabled else None, "health": src.health, "failing": failing,
             "last_failure": {"job_id": last_failure.id, "at": last_failure.finished_at, "error": last_failure.error} if last_failure else None,
             "resources": {"databases": len(cfg.enabled_databases()), "directories": len(cfg.directories)},
+            "objectives": {
+                "rpo_hours": rpo, "rpo_met": fresh, "rto_minutes": rto_target, "observed_rto_seconds": observed_rto,
+                "rto_met": None if rto_target is None or observed_rto is None else observed_rto <= rto_target * 60,
+            },
+            "last_drill": {"status": drill.status, "at": drill.finished_at or drill.started_at, "duration_seconds": (drill.details or {}).get("duration_s")} if drill else None,
         })  # fmt: skip
     active = s.scalars(select(Job).where(Job.state.in_(ACTIVE_STATES), Job.kind != "connection_test")).all()
     recent_fail = s.scalars(select(Job).where(Job.state.in_(("FAILED", "QUARANTINED")), Job.created_at > now - timedelta(days=7)).order_by(Job.created_at.desc()).limit(10)).all()

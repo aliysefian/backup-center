@@ -3,7 +3,7 @@ import { apiError, jobFixture, jobDetailFixture, mockApi, mockSse, sse } from ".
 
 const dashboard = (over: Record<string, unknown> = {}) => ({
   sources: [
-    { id: "prod-01", name: "Production 01", protection: "unproven", last_verified_at: "2026-11-27T00:12:00Z", last_verified_age_seconds: 3600, last_snapshot_id: "snap1", restore_test_status: "not_tested", next_run_at: "2026-11-28T03:00:00Z", health: "ok", failing: false, last_failure: null, resources: { databases: 1, directories: 2 } },
+    { id: "prod-01", name: "Production 01", protection: "unproven", last_verified_at: "2026-11-27T00:12:00Z", last_verified_age_seconds: 3600, last_snapshot_id: "snap1", restore_test_status: "not_tested", next_run_at: "2026-11-28T03:00:00Z", health: "ok", failing: false, last_failure: null, resources: { databases: 1, directories: 2 }, objectives: { rpo_hours: 30, rpo_met: true, rto_minutes: null, observed_rto_seconds: null, rto_met: null }, last_drill: null },
   ],
   active_jobs: [], recent_failures: [jobFixture({ id: "failjob-0000-0000", state: "FAILED", error: { message: "disk full" } })],
   storage: { total: 1_000_000_000_000, free: 600_000_000_000, used: 400_000_000_000, ok: true }, storage_mode: "restic", host_backup_root: "/srv/backups",

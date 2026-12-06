@@ -212,6 +212,15 @@ docker:
 | `timezone` | `APP_TIMEZONE` (`Asia/Tehran`) | IANA zone name |
 | `misfire_policy` | `run_once` | `run_once` or `skip` |
 
+### `objectives`
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `rpo_hours` | `FRESHNESS_HOURS` (30) | maximum acceptable age of the newest verified backup. Older marks the source `at_risk` and raises `missing_backup`. Also sets the offsite limit: an offsite copy older than twice the largest `rpo_hours` among the assigned sources raises `offsite_stale` (a new repository gets that long for its first copy) |
+| `rto_minutes` | none | longest acceptable restore time. Compared with the duration of the latest passed restore test; the dashboard shows observed vs target |
+
+The dashboard also shows the latest **offsite recovery drill**. Every offsite `RECOVER` job (scheduled every 30 days per repository, or started manually) records a `recovery_drill` verification with outcome, duration and databases restored. A failed latest drill marks the source `at_risk` until a later drill passes.
+
 ### `verification`
 
 | Field | Default | Meaning |

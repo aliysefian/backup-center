@@ -119,6 +119,10 @@ const base = z.object({
     max_unstable_retries: int(0, 10, "Retries"),
     fail_on_unstable: z.boolean(),
   }),
+  objectives: z.object({
+    rpo_hours: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 8760), "Empty or 1-8760"),
+    rto_minutes: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 43200), "Empty or 1-43200"),
+  }),
   retention: z.object({ daily: int(0, undefined, "Daily"), weekly: int(0, undefined, "Weekly"), monthly: int(0, undefined, "Monthly"), yearly: int(0, undefined, "Yearly") }),
   consistency: z.object({
     mode: z.enum(["best_effort", "write_freeze", "filesystem_snapshot"]),
@@ -198,6 +202,7 @@ export const defaultValues: SourceFormValues = {
   docker: { containers: "", volumes: "", include_volumes: true, include_bind_mounts: true, include_config: true, compose_files: "", exclude_bind_paths: "", helper_image: "alpine", consistency: "none", _extra: {} },
   schedule: { enabled: true, times: ["03:00"], timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", misfire_policy: "run_once" },
   verification: { verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false },
+  objectives: { rpo_hours: "", rto_minutes: "" },
   retention: { daily: 14, weekly: 8, monthly: 12, yearly: 2 },
   consistency: { mode: "best_effort", freeze_command: "", unfreeze_command: "", snapshot_command: "", snapshot_release_command: "" },
   saveDisabled: true,
@@ -247,6 +252,7 @@ export function fromSource(s: Source): SourceFormValues {
       verify_file_count: c.verification.verify_file_count, verify_file_size: c.verification.verify_file_size, verify_archives: c.verification.verify_archives,
       database_restore_test: c.verification.database_restore_test, max_unstable_retries: c.verification.max_unstable_retries, fail_on_unstable: c.verification.fail_on_unstable,
     },
+    objectives: { rpo_hours: c.objectives?.rpo_hours != null ? String(c.objectives.rpo_hours) : "", rto_minutes: c.objectives?.rto_minutes != null ? String(c.objectives.rto_minutes) : "" },
     retention: { ...c.retention },
     consistency: {
       mode: c.consistency.mode, freeze_command: c.consistency.freeze_command.join("\n"), unfreeze_command: c.consistency.unfreeze_command.join("\n"),
@@ -280,6 +286,7 @@ export function buildSourceIn(v: SourceFormValues, opts: { enabled: boolean }): 
     })),
     schedule: { ...v.schedule, times: [...new Set(v.schedule.times.map((t) => t.trim().slice(0, 5)))].sort(), timezone: v.schedule.timezone.trim() },
     verification: { checksum: "sha256", ...v.verification },
+    objectives: { rpo_hours: v.objectives.rpo_hours.trim() ? Number(v.objectives.rpo_hours) : null, rto_minutes: v.objectives.rto_minutes.trim() ? Number(v.objectives.rto_minutes) : null },
     retention: { ...v.retention },
     consistency: {
       mode: v.consistency.mode, freeze_command: argv(v.consistency.freeze_command), unfreeze_command: argv(v.consistency.unfreeze_command),
@@ -310,7 +317,7 @@ export const STEPS = [
   { key: "connection", label: "Server Connection", fields: ["id", "name", "ssh", "private_key", "known_hosts"] },
   { key: "databases", label: "Databases", fields: ["pgEnabled", "pg", "postgres_password"] },
   { key: "directories", label: "Directories & Docker", fields: ["directories", "dockerEnabled", "docker"] },
-  { key: "schedule", label: "Schedule", fields: ["schedule"] },
+  { key: "schedule", label: "Schedule", fields: ["schedule", "objectives"] },
   { key: "storage", label: "Storage & Verification", fields: ["verification", "retention", "consistency"] },
   { key: "review", label: "Review & Test", fields: [] },
 ] as const;

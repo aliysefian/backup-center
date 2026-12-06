@@ -59,6 +59,12 @@ describe("source schema", () => {
     expect(issues(valid({ directories: [{ ...dir, exp_required_paths: "../etc" }] })).join()).toContain("exp_required_paths");
     expect(issues(valid({ directories: [{ ...dir, exp_min_files: "10", exp_required_paths: "uploads\n", exp_action: "fail" }] }))).toEqual([]);
   });
+  it("validates recovery objectives and sends numbers or null", () => {
+    expect(issues(valid({ objectives: { rpo_hours: "0", rto_minutes: "" } })).join()).toContain("objectives.rpo_hours");
+    expect(issues(valid({ objectives: { rpo_hours: "", rto_minutes: "abc" } })).join()).toContain("objectives.rto_minutes");
+    const body = buildSourceIn(valid({ objectives: { rpo_hours: "6", rto_minutes: "" } }) as SourceFormValues, { enabled: true });
+    expect((body.config as Record<string, unknown>).objectives).toEqual({ rpo_hours: 6, rto_minutes: null });
+  });
   it("hook commands must be absolute when the mode needs them", () => {
     const c = { ...defaultValues.consistency, mode: "write_freeze" as const, freeze_command: "freeze", unfreeze_command: "/bin/true" };
     expect(issues(valid({ consistency: c })).join()).toContain("absolute");

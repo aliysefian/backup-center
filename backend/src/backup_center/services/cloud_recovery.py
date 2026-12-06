@@ -56,6 +56,26 @@ def finish(job_id: str, owner: str, result: dict | None = None, error: Exception
         else:
             job.finished_at = utcnow()
             job.state, job.result, job.error = ("COMPLETED", result, None) if result else ("FAILED", None, type(error).__name__ if error else "interrupted")
+            if job.kind == "RECOVER":
+                _record_drill(s, job)
+
+
+def _record_drill(s, job: CloudRecoveryJob) -> None:  # noqa: ANN001
+    """Every offsite recovery is a recovery drill: keep its outcome and duration as evidence (no schema change)."""
+    from ..models import Snapshot, Verification
+
+    source_id = (job.result or {}).get("source_id")
+    if not source_id:
+        snap = s.get(Snapshot, job.snapshot_id)
+        source_id = snap.source_id if snap else None
+    if not source_id:
+        return
+    tests = (job.result or {}).get("restore_tests") or []
+    duration = (job.finished_at - job.started_at).total_seconds() if job.started_at and job.finished_at else None
+    ok = job.state == "COMPLETED" and all(t.get("status", "passed") == "passed" for t in tests)
+    s.add(Verification(snapshot_id=job.snapshot_id, source_id=source_id, job_id=None, kind="recovery_drill", status="passed" if ok else "failed",
+                       started_at=job.started_at or job.created_at, finished_at=job.finished_at,
+                       details={"repository_id": job.repository_id, "duration_s": duration, "databases_restored": len(tests), "error": job.error, "cloud_job_id": job.id}))
 
 
 def recover(job_id: str, st: Settings, should_cancel: Callable[[], bool] = lambda: False) -> dict:

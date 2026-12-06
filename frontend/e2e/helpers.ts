@@ -166,7 +166,7 @@ export const dashboardFixture = (over: Record<string, unknown> = {}) => ({
   sources: [
     {
       id: "prod-01", name: "Production 01", protection: "unproven", last_verified_at: "2026-11-27T00:12:00Z", last_verified_age_seconds: 3600, last_snapshot_id: "snap0001-aaaa-bbbb-cccc-000000000001",
-      restore_test_status: "not_tested", next_run_at: "2026-11-28T03:00:00Z", health: "ok", failing: false, last_failure: null, resources: { databases: 1, directories: 1 },
+      restore_test_status: "not_tested", next_run_at: "2026-11-28T03:00:00Z", health: "ok", failing: false, last_failure: null, resources: { databases: 1, directories: 1 }, objectives: { rpo_hours: 30, rpo_met: true, rto_minutes: null, observed_rto_seconds: null, rto_met: null }, last_drill: null,
     },
   ],
   active_jobs: [], recent_failures: [], storage: { total: 500_000_000_000, free: 400_000_000_000, used: 100_000_000_000, ok: true }, storage_mode: "restic",

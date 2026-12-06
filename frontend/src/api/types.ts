@@ -236,6 +236,7 @@ export interface SourceConfig {
   verification: VerificationConfig;
   retention: RetentionConfig;
   consistency: ConsistencyConfig;
+  objectives?: { rpo_hours: number | null; rto_minutes: number | null };
 }
 
 export interface Source {
@@ -281,6 +282,8 @@ export interface DashboardSource {
   failing: boolean;
   last_failure: { job_id: string; at: string | null; error: Record<string, unknown> | null } | null;
   resources: { databases: number; directories: number };
+  objectives: { rpo_hours: number; rpo_met: boolean; rto_minutes: number | null; observed_rto_seconds: number | null; rto_met: boolean | null };
+  last_drill: { status: string; at: string | null; duration_seconds: number | null } | null;
 }
 export interface Alert {
   key: string;

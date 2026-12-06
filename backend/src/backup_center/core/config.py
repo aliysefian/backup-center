@@ -432,6 +432,14 @@ class ConsistencyConfig(Strict):
         return self
 
 
+class ObjectivesConfig(Strict):
+    """Recovery objectives. `rpo_hours` is the maximum acceptable age of the newest verified backup (default: the global
+    freshness threshold); `rto_minutes` is the longest acceptable time to restore, compared with the measured restore test."""
+
+    rpo_hours: int | None = Field(default=None, ge=1, le=24 * 365)
+    rto_minutes: int | None = Field(default=None, ge=1, le=60 * 24 * 30)
+
+
 class SourceConfig(Strict):
     id: str
     name: str
@@ -444,6 +452,7 @@ class SourceConfig(Strict):
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     consistency: ConsistencyConfig = Field(default_factory=ConsistencyConfig)
+    objectives: ObjectivesConfig = Field(default_factory=ObjectivesConfig)
 
     @field_validator("id")
     @classmethod
@@ -465,6 +474,9 @@ class SourceConfig(Strict):
                     if ref.directory not in names:
                         raise ValueError(f"media reference '{ref.name}' points at unknown directory '{ref.directory}'")
         return self
+
+    def rpo_hours(self, default: int) -> int:
+        return self.objectives.rpo_hours or default
 
     def enabled_databases(self) -> list[DatabaseConfig]:
         return [d for d in (self.postgresql.databases if self.postgresql else []) if d.enabled]
