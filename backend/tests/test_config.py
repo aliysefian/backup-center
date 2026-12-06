@@ -92,3 +92,18 @@ def test_stored_legacy_configuration_still_loads():
     assert cfg.directories[0].symlinks == "skip"
     with pytest.raises(ValidationError):
         SourceConfig.model_validate(raw)  # strict for new input
+
+
+def test_directory_expectations_defaults_and_validation():
+    import pytest as _pt
+
+    from backup_center.core.config import DirectoryConfig
+
+    d = DirectoryConfig(name="media", remote_path="/srv/media")
+    assert d.expectations.action == "warn" and d.expectations.min_files is None and d.expectations.allow_empty is False
+    d = DirectoryConfig(name="media", remote_path="/srv/media", expectations={"required_paths": ["/uploads/", "db.sqlite"], "max_shrink_percent": 30, "action": "fail"})
+    assert d.expectations.required_paths == ["uploads", "db.sqlite"]
+    with _pt.raises(ValueError):
+        DirectoryConfig(name="media", remote_path="/srv/media", expectations={"required_paths": ["../etc"]})
+    with _pt.raises(ValueError):
+        DirectoryConfig(name="media", remote_path="/srv/media", expectations={"max_shrink_percent": 0})

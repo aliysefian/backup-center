@@ -330,6 +330,26 @@ export function SourceWizard({ source }: { source?: Source }) {
                       <Field className="sm:col-span-2" label="Exclude patterns (one per line)" htmlFor={`dir-ex-${i}`}>
                         <Textarea id={`dir-ex-${i}`} rows={2} className="font-mono text-xs" {...register(`directories.${i}.excludes`)} />
                       </Field>
+                      <div className="sm:col-span-2 border-t pt-2 font-medium">Completeness checks</div>
+                      <Field label="Minimum files" htmlFor={`dir-xmf-${i}`} error={err(`directories.${i}.exp_min_files`)} hint="Empty = no check">
+                        <Input id={`dir-xmf-${i}`} inputMode="numeric" {...register(`directories.${i}.exp_min_files`)} />
+                      </Field>
+                      <Field label="Minimum bytes" htmlFor={`dir-xmb-${i}`} error={err(`directories.${i}.exp_min_bytes`)} hint="Empty = no check">
+                        <Input id={`dir-xmb-${i}`} inputMode="numeric" {...register(`directories.${i}.exp_min_bytes`)} />
+                      </Field>
+                      <Field label="Max shrink vs previous backup (%)" htmlFor={`dir-xsh-${i}`} error={err(`directories.${i}.exp_max_shrink_percent`)} hint="Flags a backup with much less data than the last one">
+                        <Input id={`dir-xsh-${i}`} inputMode="numeric" {...register(`directories.${i}.exp_max_shrink_percent`)} />
+                      </Field>
+                      <Field label="If a check fails" htmlFor={`dir-xac-${i}`} hint="Warn keeps the backup but retention will not prune older data because of it">
+                        <NativeSelect id={`dir-xac-${i}`} {...register(`directories.${i}.exp_action`)}>
+                          <option value="warn">Warn (flag the snapshot)</option>
+                          <option value="fail">Fail (quarantine, do not publish)</option>
+                        </NativeSelect>
+                      </Field>
+                      <Field className="sm:col-span-2" label="Required paths (one per line, relative to the directory)" htmlFor={`dir-xrp-${i}`} error={err(`directories.${i}.exp_required_paths`)}>
+                        <Textarea id={`dir-xrp-${i}`} rows={2} className="font-mono text-xs" {...register(`directories.${i}.exp_required_paths`)} />
+                      </Field>
+                      <Check1 id={`dir-xae-${i}`} label="Directory may be empty" checked={watch(`directories.${i}.exp_allow_empty`)} onChange={(c) => setValue(`directories.${i}.exp_allow_empty`, c, { shouldDirty: true })} />
                     </div>
                   </details>
                 </div>

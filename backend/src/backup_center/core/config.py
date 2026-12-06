@@ -257,6 +257,29 @@ class PostgresConfig(Strict):
         return self
 
 
+class ExpectationsConfig(Strict):
+    """What a healthy copy of this directory looks like. Violations never delete data: `warn` flags the snapshot (retention
+    then ignores it as a basis for pruning), `fail` quarantines the backup before publication."""
+
+    min_files: int | None = Field(default=None, ge=0)
+    min_bytes: int | None = Field(default=None, ge=0)
+    required_paths: list[str] = []  # paths relative to the directory; a directory entry matches everything below it
+    max_shrink_percent: int | None = Field(default=None, ge=1, le=100)  # vs the previous snapshot, files or bytes
+    allow_empty: bool = False  # an empty directory is expected (silences the first-run empty note)
+    action: Literal["warn", "fail"] = "warn"
+
+    @field_validator("required_paths")
+    @classmethod
+    def _rp(cls, v: list[str]) -> list[str]:
+        out = []
+        for p in v:
+            p = p.strip().strip("/")
+            if not p or p.startswith("-") or "\x00" in p or "\n" in p or ".." in p.split("/"):
+                raise ValueError("invalid required path")
+            out.append(p)
+        return out
+
+
 class DirectoryConfig(Strict):
     name: str
     remote_path: str
@@ -267,6 +290,7 @@ class DirectoryConfig(Strict):
     bandwidth_limit_kbps: int | None = Field(default=None, ge=1)
     timeout_seconds: int = Field(default=600, ge=10)
     verify_archives: bool = True
+    expectations: ExpectationsConfig = Field(default_factory=ExpectationsConfig)
 
     @field_validator("name")
     @classmethod

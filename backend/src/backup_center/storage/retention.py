@@ -16,6 +16,7 @@ class SnapRef:
     pinned: bool = False
     size: int = 0
     good: bool = True  # verified (even with warnings)
+    suspect: bool = False  # flagged by source expectations (empty / shrunken): never a basis for pruning older data
 
 
 @dataclass
@@ -26,7 +27,7 @@ class Plan:
 
 def plan_retention(snaps: list[SnapRef], pol: RetentionConfig, tz: str, protect_ids: set[str] | None = None) -> Plan:
     zi = ZoneInfo(tz)
-    ordered = sorted((s for s in snaps if s.good), key=lambda s: s.created_at, reverse=True)
+    ordered = sorted((s for s in snaps if s.good and not s.suspect), key=lambda s: s.created_at, reverse=True)
     plan = Plan()
 
     def keep(sid: str, why: str) -> None:
@@ -54,4 +55,9 @@ def plan_retention(snaps: list[SnapRef], pol: RetentionConfig, tz: str, protect_
         if protect_ids and s.id in protect_ids:
             keep(s.id, "protected (active job / export)")
     plan.remove = [s.id for s in ordered if s.id not in plan.keep]
+    # A suspect snapshot is kept while it is newer than the newest clean one (it may be the only recent copy); once a clean
+    # snapshot exists after it, it ages out like any other so a one-off flag cannot hold space forever.
+    if ordered:
+        newest_clean = ordered[0].created_at
+        plan.remove += [s.id for s in snaps if s.good and s.suspect and s.created_at < newest_clean and s.id not in plan.keep]
     return plan

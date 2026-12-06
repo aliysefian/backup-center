@@ -148,6 +148,19 @@ Paths are resolved with traversal and symlink-escape protection; an unsafe path 
 | `bandwidth_limit_kbps` | int | none | >= 1; rsync `--bwlimit` (KiB/s) |
 | `timeout_seconds` | int | `600` | >= 10; rsync `--timeout` (I/O idle timeout; the listing step allows 4x) |
 | `verify_archives` | bool | `true` | structural check of archives found inside this directory |
+| `expectations` | object | all checks off | completeness checks, see below |
+
+**Completeness checks (`expectations`).** A backup can be byte-perfect and still incomplete (an unmounted volume, a wrong exclude, a cleaned-out directory). After the transfer, each directory is compared with these expectations and with the previous snapshot. Nothing is ever deleted by this check.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `min_files`, `min_bytes` | none | fewer files / bytes than this is a finding |
+| `required_paths` | `[]` | paths relative to the directory that must exist (a directory matches everything below it) |
+| `max_shrink_percent` | none | 1-100; fewer files **or** bytes than the previous snapshot by more than this is a finding |
+| `allow_empty` | `false` | an empty directory is expected. Without it, 0 files when the previous snapshot had files is always a finding, and an empty first run is a note |
+| `action` | `warn` | `warn`: the job ends `COMPLETED_WITH_WARNINGS` and the snapshot is flagged `suspect`. `fail`: the backup is quarantined and not published |
+
+A `suspect` snapshot is never counted by retention: it cannot become the "last known-good" and it cannot make older clean snapshots expire, so a bad run never causes good history to be pruned. Once a clean snapshot exists after it, the suspect one ages out like any other. The findings are stored in the snapshot `verification.expectations` and in the job warnings. Existing sources are unaffected until they have a previous snapshot with files and then transfer none.
 
 **Symlink policies** (rsync flags in `providers/rsync/runner.py`):
 

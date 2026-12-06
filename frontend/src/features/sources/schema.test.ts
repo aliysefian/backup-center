@@ -52,6 +52,13 @@ describe("source schema", () => {
     expect(issues(valid({ schedule: { ...defaultValues.schedule, timezone: "Mars/Base" } })).join()).toContain("schedule.timezone");
     expect(issues(valid({ retention: { ...defaultValues.retention, daily: -1 } })).join()).toContain("retention.daily");
   });
+  it("validates directory completeness checks and maps them to the API shape", () => {
+    const dir = { ...newDirectory(), name: "media", remote_path: "/a/" };
+    expect(issues(valid({ directories: [{ ...dir, exp_max_shrink_percent: "150" }] })).join()).toContain("exp_max_shrink_percent");
+    expect(issues(valid({ directories: [{ ...dir, exp_min_files: "x" }] })).join()).toContain("exp_min_files");
+    expect(issues(valid({ directories: [{ ...dir, exp_required_paths: "../etc" }] })).join()).toContain("exp_required_paths");
+    expect(issues(valid({ directories: [{ ...dir, exp_min_files: "10", exp_required_paths: "uploads\n", exp_action: "fail" }] }))).toEqual([]);
+  });
   it("hook commands must be absolute when the mode needs them", () => {
     const c = { ...defaultValues.consistency, mode: "write_freeze" as const, freeze_command: "freeze", unfreeze_command: "/bin/true" };
     expect(issues(valid({ consistency: c })).join()).toContain("absolute");

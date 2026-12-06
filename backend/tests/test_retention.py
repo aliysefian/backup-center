@@ -43,3 +43,31 @@ def test_failed_snapshots_do_not_count_as_good():
 
 def test_empty():
     assert plan_retention([], RetentionConfig(), "UTC").remove == []
+
+
+def test_suspect_newest_never_displaces_clean_snapshots():
+    from datetime import UTC, datetime, timedelta
+
+    from backup_center.core.config import RetentionConfig
+    from backup_center.storage.retention import SnapRef, plan_retention
+
+    base = datetime(2026, 1, 10, 3, tzinfo=UTC)
+    snaps = [SnapRef(f"s{i}", base - timedelta(days=i)) for i in range(1, 4)]  # three clean days
+    snaps.append(SnapRef("bad", base, suspect=True))  # today's backup came back empty
+    plan = plan_retention(snaps, RetentionConfig(daily=3, weekly=0, monthly=0, yearly=0), "UTC")
+    assert plan.remove == []  # all three clean days survive; the suspect one is simply not counted
+    assert "bad" not in plan.keep or "last known-good" not in plan.keep["bad"]
+    assert "last known-good" in plan.keep["s1"]
+
+
+def test_suspect_ages_out_once_a_clean_snapshot_follows():
+    from datetime import UTC, datetime, timedelta
+
+    from backup_center.core.config import RetentionConfig
+    from backup_center.storage.retention import SnapRef, plan_retention
+
+    base = datetime(2026, 1, 10, 3, tzinfo=UTC)
+    snaps = [SnapRef("clean-new", base), SnapRef("bad", base - timedelta(days=1), suspect=True), SnapRef("clean-old", base - timedelta(days=2))]
+    plan = plan_retention(snaps, RetentionConfig(daily=2, weekly=0, monthly=0, yearly=0), "UTC")
+    assert plan.remove == ["bad"]
+    assert plan.keep.keys() == {"clean-new", "clean-old"}

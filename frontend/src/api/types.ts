@@ -177,6 +177,15 @@ export interface DirectoryConfig {
   bandwidth_limit_kbps: number | null;
   timeout_seconds: number;
   verify_archives: boolean;
+  expectations?: ExpectationsConfig;
+}
+export interface ExpectationsConfig {
+  min_files: number | null;
+  min_bytes: number | null;
+  required_paths: string[];
+  max_shrink_percent: number | null;
+  allow_empty: boolean;
+  action: "warn" | "fail";
 }
 export interface ScheduleConfig {
   enabled: boolean;

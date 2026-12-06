@@ -56,6 +56,12 @@ export const dirSchema = z.object({
   excludes: z.string(),
   symlinks: z.enum(["skip", "preserve_safe", "copy_safe"]),
   bandwidth_limit_kbps: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1), "Empty or a positive whole number"),
+  exp_min_files: z.string().trim().regex(/^\d*$/, "Empty or a whole number"),
+  exp_min_bytes: z.string().trim().regex(/^\d*$/, "Empty or a whole number"),
+  exp_max_shrink_percent: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 100), "Empty or 1-100"),
+  exp_required_paths: z.string().refine((v) => v.split("\n").every((l) => !l.trim() || !l.split("/").includes("..")), "Paths must not contain '..'"),
+  exp_allow_empty: z.boolean(),
+  exp_action: z.enum(["warn", "fail"]),
   _extra: z.record(z.unknown()).optional(),
 });
 
@@ -198,7 +204,7 @@ export const defaultValues: SourceFormValues = {
 };
 
 export const newDatabase = () => ({ name: "", enabled: true, required: true, required_tables: "", _extra: {} as Record<string, unknown> });
-export const newDirectory = () => ({ name: "", remote_path: "", required: true, incremental: true, excludes: "", symlinks: "skip" as const, bandwidth_limit_kbps: "", _extra: {} as Record<string, unknown> });
+export const newDirectory = () => ({ name: "", remote_path: "", required: true, incremental: true, excludes: "", symlinks: "skip" as const, bandwidth_limit_kbps: "", exp_min_files: "", exp_min_bytes: "", exp_max_shrink_percent: "", exp_required_paths: "", exp_allow_empty: false, exp_action: "warn" as const, _extra: {} as Record<string, unknown> });
 
 const omit = <T extends object>(o: T, keys: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k))) as Record<string, unknown>;
 
@@ -221,7 +227,11 @@ export function fromSource(s: Source): SourceFormValues {
       : defaultValues.pg,
     directories: c.directories.map((d) => ({
       name: d.name, remote_path: d.remote_path, required: d.required, incremental: d.incremental, excludes: d.excludes.join("\n"), symlinks: d.symlinks,
-      bandwidth_limit_kbps: d.bandwidth_limit_kbps ? String(d.bandwidth_limit_kbps) : "", _extra: omit(d, ["name", "remote_path", "required", "incremental", "excludes", "symlinks", "bandwidth_limit_kbps"]),
+      bandwidth_limit_kbps: d.bandwidth_limit_kbps ? String(d.bandwidth_limit_kbps) : "",
+      exp_min_files: d.expectations?.min_files != null ? String(d.expectations.min_files) : "", exp_min_bytes: d.expectations?.min_bytes != null ? String(d.expectations.min_bytes) : "",
+      exp_max_shrink_percent: d.expectations?.max_shrink_percent != null ? String(d.expectations.max_shrink_percent) : "", exp_required_paths: (d.expectations?.required_paths ?? []).join("\n"),
+      exp_allow_empty: d.expectations?.allow_empty ?? false, exp_action: d.expectations?.action ?? "warn",
+      _extra: omit(d, ["name", "remote_path", "required", "incremental", "excludes", "symlinks", "bandwidth_limit_kbps", "expectations"]),
     })),
     dockerEnabled: !!c.docker,
     docker: c.docker
@@ -262,6 +272,11 @@ export function buildSourceIn(v: SourceFormValues, opts: { enabled: boolean }): 
     directories: v.directories.map((d) => ({
       ...(d._extra ?? {}), name: d.name.trim(), remote_path: d.remote_path.trim(), required: d.required, incremental: d.incremental, excludes: lines(d.excludes), symlinks: d.symlinks,
       bandwidth_limit_kbps: d.bandwidth_limit_kbps.trim() ? Number(d.bandwidth_limit_kbps) : null,
+      expectations: {
+        min_files: d.exp_min_files.trim() ? Number(d.exp_min_files) : null, min_bytes: d.exp_min_bytes.trim() ? Number(d.exp_min_bytes) : null,
+        max_shrink_percent: d.exp_max_shrink_percent.trim() ? Number(d.exp_max_shrink_percent) : null, required_paths: lines(d.exp_required_paths),
+        allow_empty: d.exp_allow_empty, action: d.exp_action,
+      },
     })),
     schedule: { ...v.schedule, times: [...new Set(v.schedule.times.map((t) => t.trim().slice(0, 5)))].sort(), timezone: v.schedule.timezone.trim() },
     verification: { checksum: "sha256", ...v.verification },

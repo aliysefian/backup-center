@@ -54,7 +54,7 @@ def preview(st: Settings, source_id: str) -> dict[str, Any]:
         snaps = s.scalars(select(Snapshot).where(Snapshot.source_id == source_id, Snapshot.status != "expired")).all()
         in_flight = s.scalar(select(Job.id).where(Job.source_id == source_id, Job.kind == "backup", Job.state == "REPOSITORY_COMMIT"))
         plan = plan_retention(
-            [SnapRef(x.id, x.created_at, x.pinned, x.logical_size) for x in snaps], _policy(src), st.timezone, _active_protect(s, source_id)
+            [SnapRef(x.id, x.created_at, x.pinned, x.logical_size, suspect=bool((x.verification or {}).get("expectations", {}).get("status") == "suspect")) for x in snaps], _policy(src), st.timezone, _active_protect(s, source_id)
         )  # fmt: skip
         by_id = {x.id: x for x in snaps}
         remove = [by_id[i] for i in plan.remove]
@@ -67,6 +67,7 @@ def preview(st: Settings, source_id: str) -> dict[str, Any]:
         return {
             "source_id": source_id,
             "policy": _policy(src).model_dump(),
+            "suspect_snapshots": [x.id for x in snaps if (x.verification or {}).get("expectations", {}).get("status") == "suspect"],
             "blocked": bool(in_flight),
             "blocked_reason": "a backup commit is in progress" if in_flight else None,
             "keep": [{"id": i, "created_at": by_id[i].created_at.isoformat(), "reasons": r} for i, r in plan.keep.items() if i in by_id],

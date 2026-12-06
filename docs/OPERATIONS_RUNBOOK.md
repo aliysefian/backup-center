@@ -138,7 +138,7 @@ Retention is configured per source (`daily`, `weekly`, `monthly`, `yearly`; defa
 
 * **daily N**: keep the **newest** snapshot of each of the N most recent days that have snapshots. Days are calendar days in `BC_TIMEZONE`. If a day has several snapshots (a manual run, or a source with several `schedule.times`), only the newest of that day counts for this rule; the others are removed unless another rule keeps them. Multiple daily times therefore protect against losing up to a day of data between backups, but only the last backup of each day is kept long term.
 * **weekly N / monthly N / yearly N**: the newest snapshot of each of the N most recent ISO weeks / months / years that have snapshots.
-* The **newest verified snapshot** ("last known-good") is always kept, even if all counts are zero.
+* The **newest verified snapshot** ("last known-good") is always kept, even if all counts are zero. Snapshots flagged `suspect` by [completeness checks](BACKUP_CONFIGURATION.md#directories) (empty or shrunken backups) are ignored by every rule above: they never evict clean snapshots and are never the last known-good. They are removed only after a newer clean snapshot exists. The retention preview lists them as `suspect_snapshots`.
 * **Pinned** snapshots are never removed; snapshots used by an active export, verify or restore-test job are protected.
 * Counts are periods that have snapshots, not calendar spans: after a gap of 10 days, `daily: 14` still keeps 14 snapshots, reaching back further than 14 days.
 * Quarantined data never is a snapshot and is not subject to retention.

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..core.config import DirectoryConfig, SourceConfig
 from ..core.db import session_scope
@@ -33,6 +33,8 @@ from ..verification import manifest as mf
 from ..verification.archives import verify_archive
 from ..verification.checksums import compare_inventories, sha256_file, walk_files
 from ..worker.context import JobContext
+from . import expectations
+from .expectations import Finding
 from .preflight import blocking, local_checks, read_password, source_checks
 
 GUARANTEES = {
@@ -138,6 +140,7 @@ class Run:
     containers: dict[str, ContainerInfo] = field(default_factory=dict)
     docker_paused: list[str] = field(default_factory=list)
     docker_stopped: list[str] = field(default_factory=list)
+    expectation_findings: list[Finding] = field(default_factory=list)
 
 
 def _cfg_dir(cfg: SourceConfig, name: str) -> DirectoryConfig:
@@ -161,6 +164,7 @@ def execute_backup(ctx: JobContext) -> str:
         stage_docker_backup(run)
         stage_file_transfer(run)
         _release_hooks(run)  # the consistency window ends once all data has been captured
+        stage_expectations(run)
         stage_checksum(run)
         stage_archive(run)
         stage_restore(run)
@@ -579,6 +583,37 @@ def _remote_path(d: DirectoryConfig) -> str:
     return d.remote_path
 
 
+# ------------------------------------------------------------------------------------------- EXPECTATIONS
+def _previous_baseline(source_id: str) -> dict[str, tuple[int, int]]:
+    """Per-resource (file count, bytes) of the newest published snapshot; empty for a first run."""
+    with session_scope() as s:
+        snap = s.scalar(select(Snapshot.id).where(Snapshot.source_id == source_id, Snapshot.status.in_(("verified", "verified_with_warnings"))).order_by(Snapshot.created_at.desc()))
+        if snap is None:
+            return {}
+        rows = s.execute(select(SnapshotFile.resource, func.count(), func.coalesce(func.sum(SnapshotFile.size_bytes), 0)).where(SnapshotFile.snapshot_id == snap).group_by(SnapshotFile.resource))
+        return {r: (int(n), int(b)) for r, n, b in rows}
+
+
+def stage_expectations(run: Run) -> None:
+    """Compare what was transferred with what the operator expects and with the previous snapshot. Never deletes anything:
+    `warn` flags the snapshot (retention will not treat it as a good basis), `fail` quarantines before publication."""
+    ctx = run.ctx
+    baseline = _previous_baseline(ctx.cfg.id) if run.dirs else {}
+    for name, info in run.dirs.items():
+        exp = info.cfg.expectations
+        findings = expectations.evaluate(name, exp, info.source_inv, baseline.get(name))
+        run.expectation_findings.extend(findings)
+        for f in findings:
+            ctx.log("ERROR" if f.suspect and exp.action == "fail" else "WARNING", f"expectation {f.code}: {f.message}")
+        suspects = [f for f in findings if f.suspect]
+        if suspects and exp.action == "fail":
+            raise IntegrityFailure("; ".join(f.message for f in suspects), "expectation_failed")
+        for f in findings:
+            ctx.warn(f.message)
+        if findings:
+            ctx.update_resource("directory", name, details={"expectation_findings": [f.as_dict() for f in findings]})
+
+
 # ------------------------------------------------------------------------------------- CHECKSUM_VERIFICATION
 def stage_checksum(run: Run) -> None:
     ctx, cfg = run.ctx, run.ctx.cfg
@@ -792,6 +827,9 @@ def stage_commit(run: Run) -> str:
         "restore_test_passed": has_db and restore_ok,
         "restore_test_status": "not_applicable" if not has_db else ("passed" if restore_ok else ("not_tested" if not run.restore_results else "failed")),
     }
+    if run.expectation_findings:  # only present when something was found, so clean manifests are unchanged
+        suspect = any(f.suspect for f in run.expectation_findings)
+        verification["expectations"] = {"status": "suspect" if suspect else "note", "findings": [f.as_dict() for f in run.expectation_findings]}
     warnings = list(ctx.warnings)
     manifest = mf.build_manifest(
         job_id=ctx.job_id, source_id=cfg.id, created_at=started, consistency_mode=cfg.consistency.mode,
