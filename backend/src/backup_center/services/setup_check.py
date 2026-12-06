@@ -16,6 +16,10 @@ from ..models import Job, Setting, Source, StorageRepository
 from ..models.base import utcnow
 from ..storage.layout import MARKER
 
+# Setup items that stop a source from being shown as "protected" when BC_REQUIRE_SETUP_FOR_PROTECTED is on. Having no offsite
+# repository at all is a legitimate single-host choice and never blocks; an assigned but untested one does.
+BLOCKING_CODES = {"coverage_unconfirmed", "preview_errors", "offsite_untested"}
+
 
 def _coverage_key(source_id: str) -> str:
     return f"coverage:{source_id}"

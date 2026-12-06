@@ -34,7 +34,7 @@ Variables read by `docker-compose.yml` (all in `.env.example`):
 | `APP_PORT` | `8080` | Published port of the web UI |
 | `APP_TIMEZONE` | `Asia/Tehran` | `BC_TIMEZONE`: timestamps in snapshot paths and retention day boundaries |
 | `BACKUP_SCHEDULE`, `BACKUP_RETENTION_*`, `APP_TIMEZONE` | `03:00`, 14/8/12/2, `Asia/Tehran` | Passed as `BC_BACKUP_SCHEDULE`, `BC_RETENTION_*`, `BC_TIMEZONE`. They are the defaults for any YAML or API source that omits `schedule.times`, `schedule.timezone` or `retention.*`; values written in a source always win. (The Settings "defaults" form is only stored as UI prefill and is not applied server-side.) |
-| `BC_MAINTENANCE_WINDOW`, `BC_HEARTBEAT_URL`, `BC_METADATA_BACKUP_DIR` (+ `_KEEP`, `_INTERVAL_HOURS`, `_OFFSITE`) | unset | Optional. Window for prune/repository checks (`01:00-05:00`); an https dead-man's-switch URL pinged while scheduler and worker are alive; opt-in encrypted metadata backups. See OPERATIONS_RUNBOOK and DISASTER_RECOVERY. |
+| `BC_REQUIRE_SETUP_FOR_PROTECTED`, `BC_MAINTENANCE_WINDOW`, `BC_HEARTBEAT_URL`, `BC_METADATA_BACKUP_DIR` (+ `_KEEP`, `_INTERVAL_HOURS`, `_OFFSITE`) | unset | Optional. Window for prune/repository checks (`01:00-05:00`); an https dead-man's-switch URL pinged while scheduler and worker are alive; opt-in encrypted metadata backups. See OPERATIONS_RUNBOOK and DISASTER_RECOVERY. |
 | `MAX_PARALLEL_JOBS` | `1` | `BC_MAX_PARALLEL_JOBS` |
 | `BACKUP_RETRY_ATTEMPTS` | `3` | `BC_RETRY_ATTEMPTS` |
 | `RESTORE_TEST_ENABLED` | `true` | `BC_RESTORE_TEST_ENABLED`; when false restores are not tested and jobs end with warnings |

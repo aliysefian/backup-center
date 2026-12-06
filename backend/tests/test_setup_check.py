@@ -164,3 +164,24 @@ def test_scheduler_defers_prune_and_full_checks_outside_the_window(source, monke
     Scheduler().maintenance()
     with session_scope() as s:
         assert s.query(Job).filter(Job.kind == "retention").count() == 1
+
+
+def test_required_setup_is_opt_in_and_gates_protected(client, source, monkeypatch):
+    from backup_center.core import config
+    from backup_center.models import Snapshot
+
+    admin = login(client, "admin")
+    with session_scope() as s:
+        s.add(Snapshot(source_id=source.id, job_id="p1", created_at=utcnow(), storage_mode="filesystem", verified_path="x", logical_size=1, verification={"restore_test_status": "passed"}))
+    prot = lambda: client.get("/api/v1/dashboard", headers=admin).json()["sources"][0]["protection"]  # noqa: E731
+    assert prot() == "protected"  # default: setup items are advisory and nothing changes for existing sources
+    monkeypatch.setenv("BC_REQUIRE_SETUP_FOR_PROTECTED", "true")
+    config.reset_settings_cache()
+    assert prot() == "unproven"  # coverage never confirmed
+    with session_scope() as s:
+        s.add(Job(id="pvx", source_id=source.id, kind="source_preview", state="COMPLETED", config_revision=1, finished_at=utcnow(), result={"ok": True, "issues": []}))
+    assert client.post(f"/api/v1/sources/{source.id}/coverage/confirm", headers=admin).status_code == 200
+    assert prot() == "protected"  # no offsite repository is a legitimate single-host setup: it does not block
+    with session_scope() as s:
+        s.add(StorageRepository(name="never-tested", provider="aws", bucket="b", region="us-east-1", enabled=True, assignments={source.id: ["*"]}))
+    assert prot() == "unproven"  # an assigned offsite target nobody ever tested does

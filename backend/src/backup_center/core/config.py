@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     s3_allowed_endpoints: str = ""  # comma-separated hostnames explicitly approved for custom endpoints
     offsite_max_bps: int = Field(default=0, ge=0)  # 0 disables upload bandwidth limiting
     offsite_workers: int = Field(default=1, ge=0, le=4)  # 0 pauses cloud workers while local backups continue
+    require_setup_for_protected: bool = False  # BC_REQUIRE_SETUP_FOR_PROTECTED: a source is only "protected" once its coverage is confirmed and its offsite targets tested
     maintenance_window: str | None = None  # BC_MAINTENANCE_WINDOW "HH:MM-HH:MM" in the app timezone: when prune and full repository checks may start
     heartbeat_url: str | None = None  # BC_HEARTBEAT_URL: https URL pinged every maintenance run while scheduler and worker are alive
     metadata_backup_dir: Path | None = None  # BC_METADATA_BACKUP_DIR: enables encrypted metadata.db backups (must be outside data_dir)

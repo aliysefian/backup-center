@@ -93,6 +93,7 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
         last_failure = s.scalars(select(Job).where(Job.source_id == src.id, Job.kind == "backup", Job.state.in_(("FAILED", "QUARANTINED"))).order_by(Job.created_at.desc())).first()
         latest_job = s.scalars(select(Job).where(Job.source_id == src.id, Job.kind == "backup").order_by(Job.created_at.desc())).first()
         failing = bool(latest_job and latest_job.state in ("FAILED", "QUARANTINED", "RETRYING"))
+        setup = setup_check.source_setup(s, src)
         drills = s.scalars(select(Verification).where(Verification.source_id == src.id, Verification.kind == "recovery_drill").order_by(Verification.started_at.desc()).limit(1)).all()
         drill = drills[0] if drills else None
         drill_failed = bool(drill and drill.status == "failed")
@@ -108,6 +109,8 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
             protection = "at_risk"
         elif recoverable != "passed":
             protection = "unproven"  # fresh but not proven recoverable: never shown as green
+        elif st.require_setup_for_protected and any(i["code"] in setup_check.BLOCKING_CODES for i in setup["issues"]):
+            protection = "unproven"  # opt-in: coverage not reviewed / preview errors / offsite never tested
         else:
             protection = "protected"
         out_sources.append({
@@ -120,7 +123,7 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
                 "rpo_hours": rpo, "rpo_met": fresh, "rto_minutes": rto_target, "observed_rto_seconds": observed_rto,
                 "rto_met": None if rto_target is None or observed_rto is None else observed_rto <= rto_target * 60,
             },
-            "setup_issues": [i["code"] for i in setup_check.source_setup(s, src)["issues"]],
+            "setup_issues": [i["code"] for i in setup["issues"]],
             "last_snapshot": {"file_count": last.file_count, "logical_size": last.logical_size, "storage_mode": last.storage_mode} if last else None,
             "last_drill": {"status": drill.status, "at": drill.finished_at or drill.started_at, "duration_seconds": (drill.details or {}).get("duration_s")} if drill else None,
         })  # fmt: skip
