@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -110,7 +110,7 @@ def inventory(snap_id: str, s: DB, p: auth.Viewer) -> dict:
     """Top-level contents of a snapshot (databases and each directory) with file counts and sizes."""
     snap = _get(s, snap_id)
     rows = s.execute(select(SnapshotFile.resource, func.count(), func.coalesce(func.sum(SnapshotFile.size_bytes), 0)).where(SnapshotFile.snapshot_id == snap_id).group_by(SnapshotFile.resource).order_by(SnapshotFile.resource)).all()
-    resources = [{"name": r, "files": int(n), "bytes": int(b)} for r, n, b in rows]
+    resources: list[dict[str, Any]] = [{"name": r, "files": int(n), "bytes": int(b)} for r, n, b in rows]
     prev_id = s.scalar(select(Snapshot.id).where(Snapshot.source_id == snap.source_id, Snapshot.created_at < snap.created_at, Snapshot.status != "expired").order_by(Snapshot.created_at.desc()))
     prev = {}
     if prev_id:
@@ -118,11 +118,10 @@ def inventory(snap_id: str, s: DB, p: auth.Viewer) -> dict:
     src = s.get(Source, snap.source_id)
     dirs = {d.name: d for d in SourceConfig.from_stored(src.config).directories} if src else {}
     for r in resources:
-        p = prev.get(r["name"])
-        r["previous"] = {"files": p[0], "bytes": p[1]} if p else None
-        d = dirs.get(r["name"])
-        exp = d.expectations.model_dump(exclude_defaults=True) if d else None  # only what the operator actually configured
-        r["expected"] = exp or None
+        before = prev.get(r["name"])
+        r["previous"] = {"files": before[0], "bytes": before[1]} if before else None
+        dcfg = dirs.get(r["name"])
+        r["expected"] = (dcfg.expectations.model_dump(exclude_defaults=True) or None) if dcfg else None  # only what the operator configured
     return {
         "expectations": (snap.verification or {}).get("expectations"), "previous_snapshot_id": prev_id,
         "snapshot_id": snap.id, "storage_mode": snap.storage_mode, "file_count": snap.file_count, "logical_size": snap.logical_size,
