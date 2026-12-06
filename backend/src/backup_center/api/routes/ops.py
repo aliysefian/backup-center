@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from ...core.config import ScheduleConfig, SourceConfig, get_settings
 from ...core.db import get_session
+from ...core.logging import redact
 from ...models import (
     ACTIVE_STATES,
     AlertState,
@@ -358,6 +359,20 @@ def put_notifications(body: dict, request: Request, s: DB, p: auth.Admin) -> dic
     secrets_in = body.pop("secrets", {}) or {}
     pol: dict[str, Any] = {"events": {**cur["events"], **body.get("events", {})}, "dedup_window_minutes": int(body.get("dedup_window_minutes", cur["dedup_window_minutes"])),
            "providers": {k: {**cur["providers"][k], **body.get("providers", {}).get(k, {})} for k in cur["providers"]}}  # fmt: skip
+    qh = {**cur["quiet_hours"], **(body.get("quiet_hours") or {})}
+    try:
+        from datetime import time as _t
+        from zoneinfo import ZoneInfo
+
+        _t.fromisoformat(qh["start"]), _t.fromisoformat(qh["end"])
+        if qh.get("timezone"):
+            ZoneInfo(qh["timezone"])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(422, "quiet_hours needs HH:MM start/end and a valid IANA timezone") from e
+    esc = int(body.get("escalate_after_minutes", cur["escalate_after_minutes"]))
+    if not 0 <= esc <= 10080:
+        raise HTTPException(422, "escalate_after_minutes must be between 0 and 10080")
+    pol["quiet_hours"], pol["escalate_after_minutes"] = {**qh, "enabled": bool(qh.get("enabled"))}, esc
     d = st.data_dir / "secrets" / "_notify"
     d.mkdir(parents=True, exist_ok=True)
     d.chmod(0o700)
@@ -372,6 +387,49 @@ def put_notifications(body: dict, request: Request, s: DB, p: auth.Admin) -> dic
     else:
         s.add(Setting(key="notifications", value=pol))
     auth.audit(s, p.name, "notifications.update", None, {"events": pol["events"], "providers_enabled": [k for k, v in pol["providers"].items() if v.get("enabled")]}, auth.client_ip(request))
+    return {"ok": True}
+
+
+_NEXT_CHECK = {
+    "missing_backup": "Open the latest backup job of this source and read its failed stage; run Test connection on the source.",
+    "repeated_warnings": "Open the last backups' warnings: they repeat, so fix the cause (unstable files, hooks, preflight) instead of ignoring them.",
+    "shrinking_backup": "Compare the newest snapshot with the previous one (Compare tab) and check the source path, mounts and excludes. Retention is paused for flagged snapshots.",
+    "repository_check_failed": "Run a full repository check and review the Integrity page; do not prune until it passes.",
+    "recovery_drill_failed": "Open the failed offsite recovery job; verify the offsite key, bucket access and object versions.",
+    "offsite_stale": "Open Repositories: check failed replication jobs, credentials and the repository connection test.",
+    "metadata_backup_stale": "Run `backup-center admin metadata-status`; check the encryption key and that the backup directory is writable.",
+    "low_storage": "Free space or enlarge the disk; review the retention preview before applying it.",
+    "source_unreachable": "Run Test connection on the source; check SSH keys, host key and firewall.",
+}
+
+
+@router.get("/incidents", tags=["notifications"])
+def incidents(s: DB, p: auth.Viewer) -> list[dict]:
+    """Active alerts with the context an operator needs: failed stage, last good snapshot, next check, acknowledgement."""
+    out = []
+    acks = notify._extra(s)["acks"]  # same session: a second one would wait for this one's write lock
+    for a in s.scalars(select(AlertState).where(AlertState.active.is_(True)).order_by(AlertState.first_seen_at)):
+        event, _, sid = a.dedup_key.partition(":")
+        src = s.get(Source, sid) if sid and sid != "-" else None
+        item: dict[str, Any] = {"key": a.dedup_key, "event": event, "title": a.title, "severity": a.severity, "since": a.first_seen_at or a.last_sent_at,
+                                "count": a.count, "source_id": src.id if src else None, "source_name": src.name if src else None,
+                                "next_check": _NEXT_CHECK.get(event, "Open the related job or page and read the error; re-run the failed step."), "acknowledged": acks.get(a.dedup_key)}
+        if src:
+            failed = s.scalars(select(Job).where(Job.source_id == src.id, Job.state.in_(("FAILED", "QUARANTINED")), Job.kind != "connection_test").order_by(Job.created_at.desc())).first()
+            good = s.scalars(select(Snapshot).where(Snapshot.source_id == src.id, Snapshot.status != "expired").order_by(Snapshot.created_at.desc())).first()
+            item["failed_job"] = {"id": failed.id, "kind": failed.kind, "state": failed.state, "stage": next(reversed(failed.stage_durations), None) if failed.stage_durations else None, "error_code": (failed.error or {}).get("code"),
+                                  "message": redact(str((failed.error or {}).get("message", "")))[:300], "at": failed.finished_at} if failed else None
+            item["last_good_snapshot"] = {"id": good.id, "created_at": good.created_at} if good else None
+        out.append(item)
+    return out
+
+
+@router.post("/alerts/ack", tags=["notifications"])
+def ack_alert(body: dict, request: Request, s: DB, p: auth.Operator) -> dict:
+    key = str(body.get("key", ""))
+    if not notify.acknowledge(key, p.name):
+        raise HTTPException(404, "no active alert with this key")
+    auth.audit(s, p.name, "alert.acknowledge", key, ip=auth.client_ip(request))
     return {"ok": True}
 
 

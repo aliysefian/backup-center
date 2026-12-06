@@ -129,6 +129,7 @@ class Scheduler:
                                    f"Source created {src.created_at:%Y-%m-%d %H:%M} UTC; no verified snapshot exists yet.", src.id))  # fmt: skip
                 elif last is not None:
                     resolve.append(f"missing_backup:{src.id}")
+                self._source_alerts(s, src, cfg, alerts, resolve)
                 # periodic health check, repository check, retention (only when idle)
                 active = s.scalar(select(Job.id).where(Job.source_id == src.id, Job.state.in_(ACTIVE_STATES), Job.kind != "connection_test"))
                 if active:
@@ -182,8 +183,56 @@ class Scheduler:
                 notify.resolve(key)
         self._storage_alerts()
         self._metadata_backup()
+        self._external_heartbeat()
         self._cleanup()
         self._prune_heartbeats()
+
+    def _source_alerts(self, s, src: Source, cfg: SourceConfig, alerts: list, resolve: list) -> None:  # noqa: ANN001
+        """Per-source conditions beyond a missing backup: each raises an alert and clears itself when the condition ends."""
+        sid = src.id
+
+        def raise_or_clear(event: str, active: bool, title: str, body: str) -> None:
+            if active:
+                alerts.append((event, title, body, sid))
+            else:
+                resolve.append(f"{event}:{sid}")
+
+        recent = s.scalars(select(Job).where(Job.source_id == sid, Job.kind == "backup", Job.state.in_(("COMPLETED", "COMPLETED_WITH_WARNINGS", "FAILED", "QUARANTINED"))).order_by(Job.created_at.desc()).limit(3)).all()
+        warned = len(recent) == 3 and all(j.state == "COMPLETED_WITH_WARNINGS" for j in recent)
+        raise_or_clear("repeated_warnings", warned, f"{cfg.name}: the last 3 backups all finished with warnings",
+                       "; ".join(dict.fromkeys(w for j in recent for w in (j.warnings or [])))[:500] or "See the job warnings.")
+        last = s.scalars(select(Snapshot).where(Snapshot.source_id == sid, Snapshot.status != "expired").order_by(Snapshot.created_at.desc())).first()
+        exp = ((last.verification or {}).get("expectations") or {}) if last else {}
+        raise_or_clear("shrinking_backup", exp.get("status") == "suspect", f"{cfg.name}: the newest backup looks incomplete",
+                       "; ".join(f["message"] for f in exp.get("findings", []) if f.get("suspect"))[:500])
+        checks = s.scalars(select(Verification).where(Verification.source_id == sid, Verification.kind == "repository_check").order_by(Verification.started_at.desc()).limit(2)).all()
+        raise_or_clear("repository_check_failed", len(checks) == 2 and all(c.status == "failed" for c in checks), f"{cfg.name}: repository checks keep failing",
+                       "The last two repository checks failed. Do not prune until a check passes.")
+        drill = s.scalars(select(Verification).where(Verification.source_id == sid, Verification.kind == "recovery_drill").order_by(Verification.started_at.desc())).first()
+        raise_or_clear("recovery_drill_failed", bool(drill and drill.status == "failed"), f"{cfg.name}: the latest offsite recovery drill failed",
+                       f"Drill finished {drill.finished_at:%Y-%m-%d %H:%M} UTC without a verified restore." if drill and drill.finished_at else "The drill did not complete.")
+
+    def _external_heartbeat(self) -> None:
+        """Dead-man's switch: ping an external monitor (BC_HEARTBEAT_URL) only while the scheduler and a worker are alive, so the
+        monitor alerts when this host or the application stops. The URL is never logged."""
+        url = self.settings.heartbeat_url
+        if not url:
+            return
+        if not url.startswith("https://"):
+            log.warning("external heartbeat ignored: BC_HEARTBEAT_URL must be an https URL")
+            return
+        with session_scope() as s:
+            fresh = utcnow() - timedelta(minutes=10)
+            ok = all(s.scalar(select(func.count()).select_from(Heartbeat).where(Heartbeat.component.like(f"{c}%"), Heartbeat.at > fresh)) for c in ("scheduler", "worker"))
+        if not ok:
+            log.warning("external heartbeat withheld: scheduler or worker heartbeat is stale")
+            return
+        try:
+            import httpx
+
+            httpx.get(url, timeout=10, follow_redirects=False).raise_for_status()
+        except Exception as e:  # noqa: BLE001
+            log.warning("external heartbeat failed: %s", type(e).__name__)
 
     def _maybe(self, s, source_id: str, kind: str, every: timedelta, params: dict, force_due: bool = False) -> None:  # noqa: ANN001
         last = s.scalar(select(func.max(Job.created_at)).where(Job.source_id == source_id, Job.kind == kind))

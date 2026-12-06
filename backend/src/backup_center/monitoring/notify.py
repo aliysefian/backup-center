@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from ..core.config import get_settings
 from ..core.db import session_scope
 from ..core.logging import redact
 from ..models import AlertState, Setting
@@ -23,11 +24,14 @@ EVENTS = {
     "backup_success": "info", "backup_failed": "error", "checksum_mismatch": "critical", "restore_failed": "critical",
     "missing_backup": "error", "low_storage": "warning", "source_unreachable": "error", "repository_corruption": "critical",
     "offsite_replication_failed": "error", "offsite_recovery_failed": "critical", "metadata_backup_stale": "error", "offsite_stale": "error",
+    "repeated_warnings": "warning", "shrinking_backup": "error", "recovery_drill_failed": "error", "repository_check_failed": "error",
 }  # fmt: skip
 
 DEFAULT_POLICY: dict[str, Any] = {
     "events": {k: (k != "backup_success") for k in EVENTS},
     "dedup_window_minutes": 360,
+    "quiet_hours": {"enabled": False, "start": "22:00", "end": "07:00", "timezone": ""},  # critical alerts are never held back
+    "escalate_after_minutes": 0,  # 0 = off; re-notify once when an error/critical alert stays unacknowledged this long
     "providers": {
         "email": {"enabled": False, "host": "", "port": 587, "starttls": True, "username": "", "password_file": "", "from": "", "to": []},
         "telegram": {"enabled": False, "bot_token_file": "", "chat_id": ""},
@@ -43,9 +47,67 @@ def load_policy() -> dict[str, Any]:
     pol = json.loads(json.dumps(DEFAULT_POLICY))
     pol["events"].update(val.get("events", {}))
     pol["dedup_window_minutes"] = val.get("dedup_window_minutes", pol["dedup_window_minutes"])
+    pol["quiet_hours"].update(val.get("quiet_hours", {}))
+    pol["escalate_after_minutes"] = val.get("escalate_after_minutes", pol["escalate_after_minutes"])
     for k, v in val.get("providers", {}).items():
         pol["providers"].setdefault(k, {}).update(v)
     return pol
+
+
+def in_quiet_hours(pol: dict[str, Any], now: Any, default_tz: str = "UTC") -> bool:
+    """True while the configured quiet window (local wall-clock, may wrap midnight) is open."""
+    from datetime import time as dtime
+    from zoneinfo import ZoneInfo
+
+    q = pol.get("quiet_hours") or {}
+    if not q.get("enabled"):
+        return False
+    try:
+        local = now.astimezone(ZoneInfo(q.get("timezone") or default_tz)).time()
+        start, end = dtime.fromisoformat(q["start"]), dtime.fromisoformat(q["end"])
+    except (ValueError, KeyError, TypeError):
+        return False
+    return start <= local < end if start <= end else (local >= start or local < end)
+
+
+def _extra(session: Any = None) -> dict[str, dict]:
+    """Read acknowledgement / escalation state. Pass the caller's open session when there is one: SQLite has a single
+    writer, so opening a second session while another holds the transaction would deadlock."""
+    def read(s: Any) -> dict:
+        row = s.get(Setting, "alert_extra")
+        return dict(row.value) if row else {}
+
+    if session is not None:
+        val = read(session)
+    else:
+        with session_scope() as s:
+            val = read(s)
+    return {"acks": dict(val.get("acks", {})), "escalated": dict(val.get("escalated", {}))}
+
+
+def _save_extra(extra: dict[str, dict]) -> None:
+    with session_scope() as s:
+        row = s.get(Setting, "alert_extra")
+        if row:
+            row.value = extra
+        else:
+            s.add(Setting(key="alert_extra", value=extra))
+
+
+def acknowledge(key: str, actor: str) -> bool:
+    """Operator took ownership of an active alert: it stays visible but is never escalated."""
+    with session_scope() as s:
+        st = s.get(AlertState, key)
+        if not st or not st.active:
+            return False
+    extra = _extra()
+    extra["acks"][key] = {"by": actor, "at": utcnow().isoformat()}
+    _save_extra(extra)
+    return True
+
+
+def ack_info(key: str, session: Any = None) -> dict | None:
+    return _extra(session)["acks"].get(key)
 
 
 def _read(path: str) -> str:
@@ -88,6 +150,9 @@ def notify(event: str, title: str, body: str, *, source_id: str | None = None, d
     now = utcnow()
     window = timedelta(minutes=int(pol["dedup_window_minutes"]))
     providers_on = any(v.get("enabled") for v in pol["providers"].values())
+    quiet = sev != "critical" and not force and in_quiet_hours(pol, now, get_settings().timezone)
+    extra = _extra() if (int(pol.get("escalate_after_minutes") or 0) and sev in ("error", "critical")) else None  # read before the write lock is taken
+    escalated_now = False
     if sev == "info" and not providers_on:
         return False
     with session_scope() as s:
@@ -103,13 +168,28 @@ def notify(event: str, title: str, body: str, *, source_id: str | None = None, d
             # still recorded (dashboard) so that enabling a provider later notifies about an ongoing problem.
             if not providers_on:
                 return False
+            if quiet:
+                return False  # recorded; notified_at stays unset so the next occurrence after the quiet period is delivered
             if st.notified_at is not None and now - st.notified_at < window and not force:
-                return False
+                if not _should_escalate(pol, key, extra, st.first_seen_at, now):
+                    return False
+                escalated_now = True
+                title = f"ESCALATED (unacknowledged): {title}"
             st.notified_at = now
         elif not providers_on:
             return False
+    if escalated_now and extra is not None:
+        extra["escalated"][key] = now.isoformat()  # once per incident
+        _save_extra(extra)
     _dispatch(pol, event, sev, title, body, source_id)
     return True
+
+
+def _should_escalate(pol: dict[str, Any], key: str, extra: dict[str, dict] | None, first_seen: Any, now: Any) -> bool:
+    after = int(pol.get("escalate_after_minutes") or 0)
+    if extra is None or not after or first_seen is None or now - first_seen < timedelta(minutes=after):
+        return False
+    return key not in extra["acks"] and key not in extra["escalated"]
 
 
 def resolve(dedup_key: str) -> None:
@@ -117,6 +197,15 @@ def resolve(dedup_key: str) -> None:
         st = s.get(AlertState, dedup_key)
         if st and st.active:
             st.active, st.resolved_at, st.notified_at = False, utcnow(), None  # next occurrence is a new incident
+            was_active = True
+        else:
+            was_active = False
+    if was_active:
+        extra = _extra()
+        if dedup_key in extra["acks"] or dedup_key in extra["escalated"]:
+            extra["acks"].pop(dedup_key, None)
+            extra["escalated"].pop(dedup_key, None)
+            _save_extra(extra)
 
 
 def _dispatch(pol: dict, event: str, sev: str, title: str, body: str, source_id: str | None) -> None:

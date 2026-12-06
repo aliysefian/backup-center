@@ -16,6 +16,8 @@ import { humanize } from "@/lib/format";
 export interface NotifValues {
   events: Record<string, boolean>;
   dedup: string;
+  quiet: { enabled: boolean; start: string; end: string; timezone: string };
+  escalate: string;
   email: { enabled: boolean; host: string; port: string; starttls: boolean; username: string; from: string; to: string };
   telegram: { enabled: boolean; chat_id: string };
   webhook: { enabled: boolean; url: string };
@@ -26,6 +28,8 @@ export function initialValues(p: NotificationPolicy): NotifValues {
   return {
     events: { ...p.events },
     dedup: String(p.dedup_window_minutes),
+    quiet: { enabled: p.quiet_hours?.enabled ?? false, start: p.quiet_hours?.start ?? "22:00", end: p.quiet_hours?.end ?? "07:00", timezone: p.quiet_hours?.timezone ?? "" },
+    escalate: String(p.escalate_after_minutes ?? 0),
     email: { enabled: p.providers.email.enabled, host: p.providers.email.host, port: String(p.providers.email.port), starttls: p.providers.email.starttls, username: p.providers.email.username, from: p.providers.email.from, to: p.providers.email.to.join(", ") },
     telegram: { enabled: p.providers.telegram.enabled, chat_id: p.providers.telegram.chat_id },
     webhook: { enabled: p.providers.webhook.enabled, url: p.providers.webhook.url },
@@ -40,6 +44,8 @@ export function buildNotificationBody(v: NotifValues): Record<string, unknown> {
   const body: Record<string, unknown> = {
     events: v.events,
     dedup_window_minutes: Number(v.dedup),
+    quiet_hours: { enabled: v.quiet.enabled, start: v.quiet.start, end: v.quiet.end, timezone: v.quiet.timezone.trim() },
+    escalate_after_minutes: Number(v.escalate),
     providers: {
       email: { enabled: v.email.enabled, host: v.email.host.trim(), port: Number(v.email.port), starttls: v.email.starttls, username: v.email.username.trim(), from: v.email.from.trim(), to: v.email.to.split(",").map((s) => s.trim()).filter(Boolean) },
       telegram: { enabled: v.telegram.enabled, chat_id: v.telegram.chat_id.trim() },
@@ -95,6 +101,21 @@ export function NotificationsForm({ policy, saving, error, onSave }: { policy: N
             <Input id="dedup" inputMode="numeric" value={v.dedup} aria-invalid={!dedupOk} onChange={(e) => setV({ ...v, dedup: e.target.value })} />
             <p className="text-[11px] text-muted-foreground">Identical alerts within this window are sent once.</p>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Quiet hours &amp; escalation</CardTitle></CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div className="sm:col-span-2">{toggle("qh-on", "Hold non-critical notifications during quiet hours", v.quiet.enabled, (c) => set("quiet", { enabled: c }))}</div>
+          <div className="space-y-1"><Label htmlFor="qh-start">From</Label><Input id="qh-start" type="time" value={v.quiet.start} onChange={(e) => set("quiet", { start: e.target.value })} /></div>
+          <div className="space-y-1"><Label htmlFor="qh-end">Until</Label><Input id="qh-end" type="time" value={v.quiet.end} onChange={(e) => set("quiet", { end: e.target.value })} /></div>
+          <div className="space-y-1"><Label htmlFor="qh-tz">Timezone (IANA, empty = application timezone)</Label><Input id="qh-tz" value={v.quiet.timezone} onChange={(e) => set("quiet", { timezone: e.target.value })} /></div>
+          <div className="space-y-1">
+            <Label htmlFor="esc">Escalate after (minutes, 0 = off)</Label>
+            <Input id="esc" inputMode="numeric" value={v.escalate} aria-invalid={!/^\d+$/.test(v.escalate)} onChange={(e) => setV({ ...v, escalate: e.target.value })} />
+          </div>
+          <p className="text-[11px] text-muted-foreground sm:col-span-2">Critical alerts are always sent. Held alerts stay on the dashboard and are sent when the quiet period ends. An error or critical alert that nobody acknowledges within the escalation time is sent once more, marked ESCALATED.</p>
         </CardContent>
       </Card>
 

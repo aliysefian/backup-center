@@ -2933,6 +2933,78 @@
     }
    }
   },
+  "/api/v1/incidents": {
+   "get": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Incidents",
+    "description": "Active alerts with the context an operator needs: failed stage, last good snapshot, next check, acknowledgement.",
+    "operationId": "incidents_api_v1_incidents_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "type": "array",
+         "title": "Response Incidents Api V1 Incidents Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/alerts/ack": {
+   "post": {
+    "tags": [
+     "notifications"
+    ],
+    "summary": "Ack Alert",
+    "operationId": "ack_alert_api_v1_alerts_ack_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Body"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Ack Alert Api V1 Alerts Ack Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/notifications/test": {
    "post": {
     "tags": [

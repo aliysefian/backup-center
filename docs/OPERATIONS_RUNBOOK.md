@@ -263,14 +263,26 @@ Configure in Settings, Notifications (admin): events, providers, de-duplication 
 | `low_storage` | warning | on | free space below the reserve or storage unavailable |
 | `source_unreachable` | error | on | SSH network failures exhausted retries |
 | `repository_corruption` | critical | on | a repository check failed |
+| `repeated_warnings` | warning | on | the last 3 backups of a source all finished with warnings; clears at the next clean backup |
+| `shrinking_backup` | error | on | the newest snapshot is flagged by [completeness checks](BACKUP_CONFIGURATION.md#directories) (empty or shrunken); clears when a later snapshot is clean |
+| `repository_check_failed` | error | on | the last two repository checks of a source failed |
+| `recovery_drill_failed` | error | on | the latest offsite recovery drill of a source failed; clears when a later drill passes |
+| `offsite_stale` | error | on | no completed offsite copy within twice the loosest assigned RPO |
+| `metadata_backup_stale` | error | on | metadata backups are enabled but stale, failing or cannot be encrypted |
 
 Providers: **email** (SMTP host/port, optional STARTTLS, username, password, from, recipients), **Telegram** (bot token, chat id), **webhook** (POST of JSON `{event, severity, title, message, source_id, ts}` with an optional shared secret in header `X-Backup-Center-Secret`). Only the webhook can be exercised without third-party accounts (point it at any HTTP receiver you control); the email and Telegram senders are implemented but need your accounts. Secrets are stored write-only (`data/secrets/_notify`). Provider errors are logged, never fatal.
 
 De-duplication: per `event:source` key, a non-info notification is suppressed while an alert is active and the last one was sent less than `dedup_window_minutes` (default 360) ago; a later success resolves `backup_failed`, `source_unreachable` and `missing_backup`. `backup_success` is never de-duplicated (key includes the job id). When no provider is enabled the alert is still recorded (visible on the dashboard and in Activity, Alerts) but no de-duplication window starts, so enabling a provider later still notifies about an ongoing problem. `backup-center admin clear-alerts` clears all de-duplication state.
 
+**Quiet hours and escalation** (Settings, Notifications). During the quiet window (local time in the chosen timezone, may wrap midnight) non-critical alerts are recorded and shown but not sent; they are delivered at the next maintenance run after the window closes. Critical alerts are never held back. With `escalate_after_minutes` > 0, an error or critical alert that nobody acknowledged within that time is sent once more, marked ESCALATED. Acknowledging an alert (Activity, Incidents) stops escalation but keeps it visible; acknowledgement and escalation state are cleared when the alert resolves, so a recurrence is a new incident.
+
+**Incidents.** Activity, Incidents lists every active alert with its source, the latest failed job (stage, error code, redacted message), the last good snapshot and the recommended next check.
+
 The recorded alert states are in Activity, Alerts.
 
 ### Detect a complete Backup Center outage
+
+Built in: set `BC_HEARTBEAT_URL` to an https ping URL (healthchecks.io or a self-hosted instance). The scheduler pings it every maintenance run (about every 5 minutes) **only while the scheduler and a worker both have a fresh heartbeat**, so the monitor alerts when this host, the scheduler or the worker stops. The URL is treated as a secret and never logged; plain http is refused. The host-side script below is still worthwhile because it also checks snapshot age and the mount from outside the application.
 
 Notifications are sent by Backup Center itself, so they cannot report that it is dead. Run an independent check on the host (or, better, another machine) and a dead-man's switch: a monitor that expects a periodic ping and alerts when pings stop (healthchecks.io or a self-hosted instance).
 

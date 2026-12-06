@@ -411,6 +411,8 @@ export interface ScheduleRow {
 export interface NotificationPolicy {
   events: Record<string, boolean>;
   dedup_window_minutes: number;
+  quiet_hours?: { enabled: boolean; start: string; end: string; timezone: string };
+  escalate_after_minutes?: number;
   providers: {
     email: { enabled: boolean; host: string; port: number; starttls: boolean; username: string; password_file: string; from: string; to: string[] };
     telegram: { enabled: boolean; bot_token_file: string; chat_id: string };
@@ -425,6 +427,20 @@ export interface NotificationAlert {
   last_sent_at: string | null;
   count: number;
   active: boolean;
+}
+export interface Incident {
+  key: string;
+  event: string;
+  title: string;
+  severity: string;
+  since: string | null;
+  count: number;
+  source_id: string | null;
+  source_name: string | null;
+  next_check: string;
+  acknowledged: { by: string; at: string } | null;
+  failed_job?: { id: string; kind: string; state: string; stage: string | null; error_code: string | null; message: string; at: string | null } | null;
+  last_good_snapshot?: { id: string; created_at: string } | null;
 }
 export interface Notifications {
   policy: NotificationPolicy;

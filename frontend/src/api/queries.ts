@@ -1,7 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import type {
-  AppSettings, AuditEntry, Compare, Dashboard, FileListing, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
+  AppSettings, AuditEntry, Compare, Dashboard, FileListing, Incident, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
   RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
 } from "./types";
 import { ACTIVE_STATES } from "./types";
@@ -111,6 +111,8 @@ export const applyRetention = (source_id: string | null, prune = true) =>
   api.post<{ jobs: string[]; skipped_busy: string[] }>("/storage/retention/apply", { source_id, prune, confirm: true });
 export const putSchedule = (id: string, s: ScheduleConfig) => api.put<{ source_id: string; next_run_at: string | null }>(`/schedules/${id}`, s);
 export const putSettings = (defaults: Record<string, unknown>) => api.put<{ ok: boolean }>("/settings", { defaults });
+export const useIncidents = (enabled = true) => useQuery({ queryKey: ["incidents"], queryFn: () => api.get<Incident[]>("/incidents"), enabled, refetchInterval: 30000 });
+export const ackAlert = (key: string) => api.post<{ ok: boolean }>("/alerts/ack", { key });
 export const putNotifications = (b: Record<string, unknown>) => api.put<{ ok: boolean }>("/notifications", b);
 export const testNotification = () => api.post<{ dispatched: boolean }>("/notifications/test");
 export const createUser = (b: { username: string; password: string; role: string }) => api.post<User>("/users", b);
