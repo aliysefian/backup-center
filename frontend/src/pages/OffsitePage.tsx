@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import { PageHeader } from "@/components/page-header";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDuration } from "@/lib/format";
 import { useAuth } from "@/lib/auth";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 
@@ -17,7 +17,7 @@ type Repository = { id: string; name: string; provider: string; bucket: string; 
 type Job = { id: string; repository_id: string; snapshot_id: string; state: string; bytes_done: number; bytes_total: number; attempts: number; error: string | null; result: { immutable?: boolean } | null };
 type Point = { repository_id: string; snapshot_id: string; source_id: string; created_at: string; immutable: boolean; artifacts: unknown[] };
 type Recovery = { id: string; snapshot_id: string; repository_id: string; kind: string; state: string; finished_at: string | null; error: string | null; result: { restore_tests?: unknown[]; files?: number; verified_bytes?: number } | null };
-type Stats = { pending: number; failed: number; completed: number; logical_bytes: number; last_replication: string | null; last_verification: string | null; last_restore_test: string | null };
+type Stats = { lag_seconds: number; newest_copy_age_seconds: number | null; pending: number; failed: number; completed: number; logical_bytes: number; last_replication: string | null; last_verification: string | null; last_restore_test: string | null };
 type Draft = { name: string; provider: string; bucket: string; endpoint: string; region: string; prefix: string; addressing_style: string;
   storage_class: string; server_side_encryption: string; kms_key_id: string; replication_time_utc: string; min_retention_days: number; access_key_id: string; secret_access_key: string; recovery_repository_id: string; assignments: Record<string, string[]>; require_immutability: boolean; enabled: boolean };
 const empty: Draft = { name: "", provider: "aws", bucket: "", endpoint: "", region: "", prefix: "backup-center", addressing_style: "auto",
@@ -70,7 +70,7 @@ export default function OffsitePage() {
           return <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
             <div className="min-w-0"><button type="button" className="font-semibold text-primary hover:underline" onClick={() => setSelected(r.id)}>{r.name}</button>
               <p className="break-all text-xs text-muted-foreground">{r.provider.toUpperCase()} · {r.bucket} {r.endpoint && `· ${r.endpoint}`}</p><p className="text-xs text-muted-foreground">Last remote check: {totals?.last_verification ? new Date(totals.last_verification).toLocaleString() : "Not checked"} · Last isolated recovery: {totals?.last_restore_test ? new Date(totals.last_restore_test).toLocaleString() : "Not tested"}</p></div>
-            <div className="flex flex-wrap items-center gap-3 text-xs"><span>{r.enabled ? "Replication enabled" : "Paused"}</span><span>{totals?.completed ?? 0} uploaded</span><span>{totals?.pending ?? 0} pending</span><span>{totals?.failed ?? 0} failed</span>
+            <div className="flex flex-wrap items-center gap-3 text-xs"><span>{r.enabled ? "Replication enabled" : "Paused"}</span><span>{totals?.completed ?? 0} uploaded</span><span>{totals?.pending ?? 0} pending</span><span title="Age of the oldest local snapshot without a completed copy here">Lag {totals?.lag_seconds ? formatDuration(totals.lag_seconds) : "none"}</span><span>{totals?.failed ?? 0} failed</span>
               <span>{formatBytes(totals?.logical_bytes ?? 0)} logical</span>
               <span>{r.require_immutability && r.capabilities.object_lock === "supported" ? "Retention required" : "Immutability unverified"}</span>
               {can("admin") && <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api.patch(`/offsite/repositories/${r.id}`, { enabled: !r.enabled }), r.enabled ? "Replication paused" : "Replication enabled")}>{r.enabled ? "Pause" : "Enable"}</Button>}</div>

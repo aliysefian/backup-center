@@ -282,8 +282,15 @@ def list_jobs(s: DB, p: auth.Viewer, repository_id: str | None = None, snapshot_
 @router.get("/stats")
 def repository_stats(s: DB, p: auth.Viewer) -> dict:
     result = {}
+    now = utcnow()
     for repo in s.scalars(select(StorageRepository)):
+        # replication lag: how long the oldest local snapshot that has no completed copy here has been waiting
+        waiting_since = s.scalar(select(func.min(Snapshot.created_at)).join(ReplicationJob, ReplicationJob.snapshot_id == Snapshot.id).where(
+            ReplicationJob.repository_id == repo.id, ReplicationJob.state.not_in(("COMPLETED", "CANCELLED")), Snapshot.status != "expired"))
+        newest_copy = s.scalar(select(func.max(ReplicationJob.finished_at)).where(ReplicationJob.repository_id == repo.id, ReplicationJob.state == "COMPLETED"))
         result[repo.id] = {
+            "lag_seconds": int((now - waiting_since).total_seconds()) if waiting_since else 0,
+            "newest_copy_age_seconds": int((now - newest_copy).total_seconds()) if newest_copy else None,
             "pending": s.scalar(select(func.count(ReplicationJob.id)).where(ReplicationJob.repository_id == repo.id,
                 ReplicationJob.state.in_(("QUEUED", "UPLOADING", "VERIFYING", "RETRY_WAIT")))) or 0,
             "failed": s.scalar(select(func.count(ReplicationJob.id)).where(ReplicationJob.repository_id == repo.id, ReplicationJob.state == "FAILED")) or 0,

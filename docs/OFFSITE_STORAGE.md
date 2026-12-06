@@ -34,6 +34,8 @@ Set `OFFSITE_WORKERS=0` in Compose `.env` (or `BC_OFFSITE_WORKERS=0` directly in
 
 Monthly scheduled recovery tests discard their restored scratch files after verification and retain only the result in metadata. Operator-started recoveries keep their files for inspection and download; remove those files when no longer needed. Scheduled tests still need scratch space equal to the selected artifacts while they run.
 
+**Lag and staleness.** `GET /offsite/stats` (and the Repositories page) report `lag_seconds`, the age of the oldest local snapshot that has no completed copy in that repository, and `newest_copy_age_seconds`. The scheduler raises `offsite_stale` when a repository with assigned sources has no completed copy newer than twice the largest `objectives.rpo_hours` of those sources (default 2 x `FRESHNESS_HOURS`); a new repository gets that long for its first copy. Every `RECOVER` job is recorded as a `recovery_drill` (outcome, duration, databases restored); a failed latest drill marks the source `at_risk`.
+
 ## Cloud-only disaster recovery
 
 1. Prepare a fresh host with a private recovery network, this code and an isolated restore-db. Retrieve `secrets/offsite_key` from independent escrow. Obtain the provider bucket, endpoint, region, prefix, repository credentials and repository ID from your independent runbook. Do not reuse compromised production credentials.

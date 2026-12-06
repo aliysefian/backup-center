@@ -38,7 +38,7 @@ demo-reset: ## stop the demo AND delete the demo stack's data under BACKUP_ROOT 
 	./infrastructure/scripts/init-storage.sh
 
 venv: ## python virtualenv with dev dependencies
-	$(PY) -m venv $(VENV) && $(VENV)/bin/pip install -q -r backend/requirements.lock && $(VENV)/bin/pip install -q --no-deps -e backend && $(VENV)/bin/pip install -q pytest==9.2.0 ruff==0.17.6 mypy==2.4.1 types-PyYAML==6.0.12.20261122
+	$(PY) -m venv $(VENV) && $(VENV)/bin/pip install -q -r backend/requirements.lock && $(VENV)/bin/pip install -q --no-deps -e backend && $(VENV)/bin/pip install -q pytest==9.2.0 ruff==0.17.6 mypy==2.4.1 types-PyYAML==6.0.12.20261122 "moto[s3]==5.2.6"
 
 test: ## backend unit tests
 	cd backend && ../$(VENV)/bin/pytest

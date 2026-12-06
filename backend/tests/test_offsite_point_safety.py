@@ -10,7 +10,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from backup_center.core.db import session_scope
-from backup_center.models import CloudRecoveryJob, ReplicationJob, Snapshot, StorageRepository
+from backup_center.models import CloudRecoveryJob, ReplicationJob, Snapshot, StorageRepository, Verification
 from backup_center.models.base import utcnow
 from backup_center.services import cloud_recovery, offsite
 from backup_center.services.offsite import inspect_point
@@ -132,3 +132,54 @@ def test_versioned_remote_recovery_after_local_catalog_and_data_loss(env, source
         assert periodic_report["temporary"] is True
         assert periodic_report["destination"] is None
         assert not (st.recovery_dir / periodic_id).exists()
+
+
+def test_database_dump_survives_local_loss_and_reaches_the_restore_test(env, source, monkeypatch):
+    """Destroy the local snapshot and catalog, then recover from offsite only: the dump handed to the restore test must be
+    byte-identical to the original (the restore itself is stubbed so this never touches any PostgreSQL server)."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    keyfile = env.data_dir / "offsite-key"
+    keyfile.write_text((b"y" * 32).hex())
+    st = env.model_copy(update={"offsite_key_file": keyfile})
+    dump = b"PGDMP-fake-archive" * 400
+    seen = {}
+
+    def fake_restore(settings, job_id, dbcfg, dump_path, meta, media, **kw):  # noqa: ANN001
+        seen["db"], seen["bytes"] = dbcfg.name, dump_path.read_bytes()
+        return {"database": dbcfg.name, "status": "passed", "duration_s": 1.5}
+
+    monkeypatch.setattr(cloud_recovery, "run_restore_test", fake_restore)
+    snapshot = Snapshot(source_id=source.id, job_id="db-loss", created_at=utcnow(), storage_mode="filesystem",
+                        verified_path=f"{source.id}/db-loss", logical_size=len(dump))
+    directory = st.verified_dir / snapshot.verified_path
+    (directory / "databases").mkdir(parents=True)
+    (directory / "databases" / "app.dump").write_bytes(dump)
+    write_manifest(directory, {"job_id": snapshot.job_id, "source_id": source.id, "files": [
+        {"path": "databases/app.dump", "resource": "app", "size_bytes": len(dump), "destination_sha256": hashlib.sha256(dump).hexdigest()}]})
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="db-loss-test")
+        with session_scope() as s:
+            repo = StorageRepository(name="dbloss", provider="aws", bucket="db-loss-test", region="us-east-1", enabled=True, assignments={source.id: ["*"]})
+            s.add_all((repo, snapshot))
+            s.flush()
+            job_id = offsite.enqueue_snapshot(s, snapshot)[0]
+            repo_id, snap_id = repo.id, snapshot.id
+        assert offsite.claim("db-loss-worker", st) == job_id
+        offsite.finish(job_id, "db-loss-worker", result=offsite.replicate(job_id, "db-loss-worker", st), st=st)
+        shutil.rmtree(directory)  # the local repository is destroyed
+        with session_scope() as s:
+            s.delete(s.get(ReplicationJob, job_id))
+            s.flush()
+            s.delete(s.get(Snapshot, snap_id))
+            recovery = CloudRecoveryJob(repository_id=repo_id, snapshot_id=snap_id, state="RUNNING", lease_owner="w", started_at=utcnow())
+            s.add(recovery)
+            s.flush()
+            recovery_id = recovery.id
+        report = cloud_recovery.recover(recovery_id, st)
+    assert seen == {"db": "app", "bytes": dump}
+    assert report["restore_tests"][0]["status"] == "passed"
+    cloud_recovery.finish(recovery_id, "w", result=report)
+    with session_scope() as s:  # and the drill is on record even though the local catalog row is gone
+        drill = s.query(Verification).filter_by(kind="recovery_drill").one()
+        assert drill.status == "passed" and drill.source_id == source.id and drill.details["databases_restored"] == 1

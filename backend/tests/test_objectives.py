@@ -81,3 +81,21 @@ def test_offsite_stale_alert_only_after_the_limit(env, source):
     Scheduler().maintenance()
     with session_scope() as s:
         assert s.get(AlertState, f"offsite_stale:{rid}").active
+
+
+def test_offsite_stats_report_replication_lag(client, source):
+    from backup_center.models import ReplicationJob
+
+    admin = login(client, "admin")
+    with session_scope() as s:
+        rid = _repo_job(s, source.id)  # creates repo + snapshot (just now)
+        job = s.get(CloudRecoveryJob, rid)
+        repo_id, snap_id = job.repository_id, job.snapshot_id
+        s.get(Snapshot, snap_id).created_at = utcnow() - timedelta(hours=5)
+        s.add(ReplicationJob(repository_id=repo_id, snapshot_id=snap_id, state="RETRY_WAIT"))
+    stats = client.get("/api/v1/offsite/stats", headers=admin).json()[repo_id]
+    assert 5 * 3600 - 60 <= stats["lag_seconds"] <= 5 * 3600 + 60 and stats["newest_copy_age_seconds"] is None
+    with session_scope() as s:
+        s.query(ReplicationJob).update({"state": "COMPLETED", "finished_at": utcnow()})
+    stats = client.get("/api/v1/offsite/stats", headers=admin).json()[repo_id]
+    assert stats["lag_seconds"] == 0 and stats["newest_copy_age_seconds"] < 60
