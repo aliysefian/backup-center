@@ -71,3 +71,25 @@ def test_suspect_ages_out_once_a_clean_snapshot_follows():
     plan = plan_retention(snaps, RetentionConfig(daily=2, weekly=0, monthly=0, yearly=0), "UTC")
     assert plan.remove == ["bad"]
     assert plan.keep.keys() == {"clean-new", "clean-old"}
+
+
+def test_hourly_keeps_intraday_snapshots_and_defaults_off():
+    from datetime import UTC, datetime, timedelta
+
+    from backup_center.core.config import RetentionConfig
+    from backup_center.storage.retention import SnapRef, plan_retention
+
+    base = datetime(2026, 1, 10, 22, 30, tzinfo=UTC)
+    snaps = [SnapRef(f"h{i}", base - timedelta(hours=6 * i)) for i in range(4)]  # 22:30, 16:30, 10:30, 04:30 on the same day
+    off = plan_retention(snaps, RetentionConfig(daily=1, weekly=0, monthly=0, yearly=0), "UTC")
+    assert off.remove == ["h1", "h2", "h3"]  # today's behaviour: one per day
+    on = plan_retention(snaps, RetentionConfig(hourly=24, daily=1, weekly=0, monthly=0, yearly=0), "UTC")
+    assert on.remove == [] and "hourly #1" in on.keep["h0"]
+    few = plan_retention(snaps, RetentionConfig(hourly=2, daily=1, weekly=0, monthly=0, yearly=0), "UTC")
+    assert few.remove == ["h2", "h3"]  # newest two hourly buckets plus the daily winner
+
+
+def test_retention_config_default_hourly_is_zero():
+    from backup_center.core.config import RetentionConfig
+
+    assert RetentionConfig().hourly == 0

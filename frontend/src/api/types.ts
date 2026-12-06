@@ -203,6 +203,7 @@ export interface VerificationConfig {
   fail_on_unstable: boolean;
 }
 export interface RetentionConfig {
+  hourly?: number;
   daily: number;
   weekly: number;
   monthly: number;

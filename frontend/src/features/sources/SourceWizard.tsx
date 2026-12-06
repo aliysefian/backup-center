@@ -422,8 +422,9 @@ export function SourceWizard({ source }: { source?: Source }) {
             <div className="space-y-4">
               <section className="space-y-2">
                 <h2>Retention (snapshots kept)</h2>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  {(["daily", "weekly", "monthly", "yearly"] as const).map((k) => (
+                <p className="text-[11px] text-muted-foreground">Hourly keeps the newest snapshot of each of the last N hours that have one, for sources backed up several times a day. Leave 0 to keep one per day.</p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {(["hourly", "daily", "weekly", "monthly", "yearly"] as const).map((k) => (
                     <Field key={k} label={k[0].toUpperCase() + k.slice(1)} htmlFor={`ret-${k}`} error={err(`retention.${k}`)}>
                       <Input id={`ret-${k}`} type="number" {...num(`retention.${k}`)} />
                     </Field>

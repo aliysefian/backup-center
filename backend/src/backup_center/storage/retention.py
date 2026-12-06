@@ -43,6 +43,7 @@ def plan_retention(snaps: list[SnapRef], pol: RetentionConfig, tz: str, protect_
                 seen.add(k)
                 keep(s.id, f"{label} #{len(seen)}")
 
+    bucket(lambda t: (t.date(), t.hour), pol.hourly, "hourly")
     bucket(lambda t: t.date(), pol.daily, "daily")
     bucket(lambda t: t.isocalendar()[:2], pol.weekly, "weekly")
     bucket(lambda t: (t.year, t.month), pol.monthly, "monthly")

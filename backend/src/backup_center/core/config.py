@@ -409,6 +409,7 @@ class VerificationConfig(Strict):
 
 
 class RetentionConfig(Strict):
+    hourly: int = Field(default=0, ge=0, le=24 * 31)  # newest snapshot of each of the last N hours that have one (multiple backups per day); 0 = off
     daily: int = Field(default_factory=lambda: get_settings().retention_daily, ge=0)  # BACKUP_RETENTION_*
     weekly: int = Field(default_factory=lambda: get_settings().retention_weekly, ge=0)
     monthly: int = Field(default_factory=lambda: get_settings().retention_monthly, ge=0)

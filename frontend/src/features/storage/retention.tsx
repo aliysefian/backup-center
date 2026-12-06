@@ -53,7 +53,7 @@ export function RetentionCard({ sources }: { sources: Source[] }) {
         {pv.isPending ? <Skeleton className="h-24" /> : pv.isError ? <ErrorPanel error={pv.error} onRetry={() => void pv.refetch()} /> : d && (
           <>
             <p className="text-xs">
-              Policy: <span className="font-medium">{d.policy.daily} daily, {d.policy.weekly} weekly, {d.policy.monthly} monthly, {d.policy.yearly} yearly</span>. Pinned snapshots are always kept.
+              Policy: <span className="font-medium">{d.policy.hourly ? `${d.policy.hourly} hourly, ` : ""}{d.policy.daily} daily, {d.policy.weekly} weekly, {d.policy.monthly} monthly, {d.policy.yearly} yearly</span>. Pinned snapshots are always kept.
             </p>
             <p className="rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">Dry run only. {d.note}</p>
             {(d.warnings ?? []).map((w) => <p key={w} role="alert" className="rounded-md border border-danger/40 bg-danger/5 p-2 text-xs font-medium text-danger">{w}</p>)}

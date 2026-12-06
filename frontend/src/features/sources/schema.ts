@@ -123,7 +123,7 @@ const base = z.object({
     rpo_hours: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 8760), "Empty or 1-8760"),
     rto_minutes: z.string().trim().refine((v) => v === "" || (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 43200), "Empty or 1-43200"),
   }),
-  retention: z.object({ daily: int(0, undefined, "Daily"), weekly: int(0, undefined, "Weekly"), monthly: int(0, undefined, "Monthly"), yearly: int(0, undefined, "Yearly") }),
+  retention: z.object({ hourly: int(0, 744, "Hourly"), daily: int(0, undefined, "Daily"), weekly: int(0, undefined, "Weekly"), monthly: int(0, undefined, "Monthly"), yearly: int(0, undefined, "Yearly") }),
   consistency: z.object({
     mode: z.enum(["best_effort", "write_freeze", "filesystem_snapshot"]),
     freeze_command: z.string(),
@@ -203,7 +203,7 @@ export const defaultValues: SourceFormValues = {
   schedule: { enabled: true, times: ["03:00"], timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", misfire_policy: "run_once" },
   verification: { verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false },
   objectives: { rpo_hours: "", rto_minutes: "" },
-  retention: { daily: 14, weekly: 8, monthly: 12, yearly: 2 },
+  retention: { hourly: 0, daily: 14, weekly: 8, monthly: 12, yearly: 2 },
   consistency: { mode: "best_effort", freeze_command: "", unfreeze_command: "", snapshot_command: "", snapshot_release_command: "" },
   saveDisabled: true,
 };
@@ -253,7 +253,7 @@ export function fromSource(s: Source): SourceFormValues {
       database_restore_test: c.verification.database_restore_test, max_unstable_retries: c.verification.max_unstable_retries, fail_on_unstable: c.verification.fail_on_unstable,
     },
     objectives: { rpo_hours: c.objectives?.rpo_hours != null ? String(c.objectives.rpo_hours) : "", rto_minutes: c.objectives?.rto_minutes != null ? String(c.objectives.rto_minutes) : "" },
-    retention: { ...c.retention },
+    retention: { hourly: 0, ...c.retention },
     consistency: {
       mode: c.consistency.mode, freeze_command: c.consistency.freeze_command.join("\n"), unfreeze_command: c.consistency.unfreeze_command.join("\n"),
       snapshot_command: c.consistency.snapshot_command.join("\n"), snapshot_release_command: c.consistency.snapshot_release_command.join("\n"),

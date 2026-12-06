@@ -237,7 +237,7 @@ SHA-256 verification of dumps and files and the manifest are always on; there is
 
 ### `retention`
 
-`daily` 14, `weekly` 8, `monthly` 12, `yearly` 2 by default (each >= 0; the defaults follow `BACKUP_RETENTION_DAILY/WEEKLY/MONTHLY/YEARLY`). Semantics: [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#retention).
+`hourly` 0 (off), `daily` 14, `weekly` 8, `monthly` 12, `yearly` 2 by default (each >= 0; the defaults follow `BACKUP_RETENTION_DAILY/WEEKLY/MONTHLY/YEARLY`). `hourly: N` keeps the newest snapshot of each of the last N hours that have one, so a source backed up several times a day (`schedule.times`) keeps its intraday points; the other rules then apply on top. Semantics: [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#retention).
 
 ### `consistency`
 
