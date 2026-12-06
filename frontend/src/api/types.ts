@@ -512,7 +512,9 @@ export interface SnapshotInventory {
   file_count: number;
   logical_size: number;
   indexed_files: number;
-  resources: { name: string; files: number; bytes: number }[];
+  resources: { name: string; files: number; bytes: number; previous: { files: number; bytes: number } | null; expected: Partial<ExpectationsConfig> | null }[];
+  expectations: { status: "suspect" | "note"; findings: { resource: string; code: string; message: string; suspect: boolean }[] } | null;
+  previous_snapshot_id: string | null;
   storage_note: string;
 }
 export interface RetentionJobResult {

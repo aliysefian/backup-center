@@ -8,9 +8,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ...core.config import get_settings
+from ...core.config import SourceConfig, get_settings
 from ...core.db import get_session
-from ...models import AuditLog, Job, RecoveryRequest, Snapshot, SnapshotFile
+from ...models import AuditLog, Job, RecoveryRequest, Snapshot, SnapshotFile, Source
 from ...schemas.api import ExportIn, JobOut, Page, SnapshotOut, VerifyIn
 from ...security import auth
 from ...services import jobs as jobsvc
@@ -111,7 +111,20 @@ def inventory(snap_id: str, s: DB, p: auth.Viewer) -> dict:
     snap = _get(s, snap_id)
     rows = s.execute(select(SnapshotFile.resource, func.count(), func.coalesce(func.sum(SnapshotFile.size_bytes), 0)).where(SnapshotFile.snapshot_id == snap_id).group_by(SnapshotFile.resource).order_by(SnapshotFile.resource)).all()
     resources = [{"name": r, "files": int(n), "bytes": int(b)} for r, n, b in rows]
+    prev_id = s.scalar(select(Snapshot.id).where(Snapshot.source_id == snap.source_id, Snapshot.created_at < snap.created_at, Snapshot.status != "expired").order_by(Snapshot.created_at.desc()))
+    prev = {}
+    if prev_id:
+        prev = {r: (int(n), int(b)) for r, n, b in s.execute(select(SnapshotFile.resource, func.count(), func.coalesce(func.sum(SnapshotFile.size_bytes), 0)).where(SnapshotFile.snapshot_id == prev_id).group_by(SnapshotFile.resource))}
+    src = s.get(Source, snap.source_id)
+    dirs = {d.name: d for d in SourceConfig.from_stored(src.config).directories} if src else {}
+    for r in resources:
+        p = prev.get(r["name"])
+        r["previous"] = {"files": p[0], "bytes": p[1]} if p else None
+        d = dirs.get(r["name"])
+        exp = d.expectations.model_dump(exclude_defaults=True) if d else None  # only what the operator actually configured
+        r["expected"] = exp or None
     return {
+        "expectations": (snap.verification or {}).get("expectations"), "previous_snapshot_id": prev_id,
         "snapshot_id": snap.id, "storage_mode": snap.storage_mode, "file_count": snap.file_count, "logical_size": snap.logical_size,
         "indexed_files": sum(r["files"] for r in resources), "resources": resources,
         "storage_note": (

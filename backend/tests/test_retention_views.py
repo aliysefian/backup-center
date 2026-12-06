@@ -23,7 +23,7 @@ def test_inventory_and_empty_reason(client, source):
         full = _snap(s, source.id, 1, 1)
         empty = _snap(s, source.id, 2, 0, files=0)
     inv = client.get(f"/api/v1/snapshots/{full}/inventory", headers=admin).json()
-    assert inv["resources"] == [{"name": "media", "files": 3, "bytes": 300}] and "plain files" in inv["storage_note"]
+    assert inv["resources"] == [{"name": "media", "files": 3, "bytes": 300, "previous": None, "expected": None}] and "plain files" in inv["storage_note"]
     r = client.get(f"/api/v1/snapshots/{full}/files", params={"q": "zzz"}, headers=admin).json()
     assert r["total"] == 0 and "contains 'zzz'" in r["empty_reason"] and "not file contents" in r["empty_reason"]
     r = client.get(f"/api/v1/snapshots/{empty}/files", headers=admin).json()
@@ -67,3 +67,23 @@ def test_apply_reports_maintenance_details(env, source):
     assert res["maintenance"] is True and res["removed"] == [old]
     assert res["reclaimed_logical_bytes"] == 300 and res["removed_details"][0]["only_copy"] is True
     assert res["preceding_backup"]["job_id"] == "bk1" and res["preceding_backup"]["trigger"] == "scheduled"
+
+
+def test_inventory_shows_expected_vs_observed(client, source):
+    from backup_center.models import Source
+
+    admin = login(client, "admin")
+    cfg = source.model_dump(mode="json")
+    cfg["directories"] = [{**cfg["directories"][0], "name": "media", "expectations": {"min_files": 10, "max_shrink_percent": 20, "action": "warn"}}] + cfg["directories"][1:]
+    with session_scope() as s:
+        s.get(Source, source.id).config = cfg
+        old = _snap(s, source.id, 1, 3, files=10)
+        new = _snap(s, source.id, 2, 0, files=3)
+        s.get(Snapshot, new).verification = {"expectations": {"status": "suspect", "findings": [{"resource": "media", "code": "below_min_files", "message": "media: 3 files, expected at least 10", "suspect": True}]}}
+    inv = client.get(f"/api/v1/snapshots/{new}/inventory", headers=admin).json()
+    media = next(r for r in inv["resources"] if r["name"] == "media")
+    assert media["files"] == 3 and media["previous"] == {"files": 10, "bytes": 1000} and inv["previous_snapshot_id"] == old
+    assert media["expected"] == {"min_files": 10, "max_shrink_percent": 20}  # defaults are not echoed back
+    assert inv["expectations"]["status"] == "suspect" and inv["expectations"]["findings"][0]["code"] == "below_min_files"
+    first = client.get(f"/api/v1/snapshots/{old}/inventory", headers=admin).json()
+    assert first["previous_snapshot_id"] is None and first["resources"][0]["previous"] is None and first["expectations"] is None

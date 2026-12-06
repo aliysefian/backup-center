@@ -41,13 +41,32 @@ function Inventory({ snapshotId }: { snapshotId: string }) {
         <p className="text-xs text-warning">No files are recorded for this snapshot.</p>
       ) : (
         <ul className="mt-1 divide-y rounded-md border text-xs">
-          {d.resources.map((r) => (
-            <li key={r.name} className="flex items-center justify-between gap-2 px-2 py-1">
-              <span className="font-mono">{r.name}</span>
-              <span className="text-muted-foreground">{formatNumber(r.files)} files · {formatBytes(r.bytes)}</span>
-            </li>
-          ))}
+          {d.resources.map((r) => {
+            const e = r.expected;
+            const exp = e ? [e.min_files != null && `at least ${formatNumber(e.min_files)} files`, e.min_bytes != null && `at least ${formatBytes(e.min_bytes)}`, e.max_shrink_percent != null && `no more than ${e.max_shrink_percent}% smaller than before`, e.required_paths?.length && `must contain ${e.required_paths.join(", ")}`, e.allow_empty && "may be empty"].filter(Boolean) : [];
+            return (
+              <li key={r.name} className="px-2 py-1" data-testid={`resource-${r.name}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono">{r.name}</span>
+                  <span className="text-muted-foreground">observed {formatNumber(r.files)} files · {formatBytes(r.bytes)}</span>
+                </div>
+                {(r.previous || exp.length > 0) && (
+                  <p className="text-[11px] text-muted-foreground">
+                    {r.previous && <>previous snapshot {formatNumber(r.previous.files)} files · {formatBytes(r.previous.bytes)}{r.previous.files > 0 && r.files !== r.previous.files ? ` (${r.files > r.previous.files ? "+" : ""}${Math.round(((r.files - r.previous.files) / r.previous.files) * 100)}% files)` : ""}</>}
+                    {r.previous && exp.length > 0 && " · "}
+                    {exp.length > 0 && <>expected (current configuration, {e?.action ?? "warn"}): {exp.join("; ")}</>}
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ul>
+      )}
+      {d.expectations && (
+        <div role="alert" className={`mt-2 rounded-md border p-2 text-xs ${d.expectations.status === "suspect" ? "border-danger/40 bg-danger/5 text-danger" : "border-warning/40"}`}>
+          <p className="font-medium">{d.expectations.status === "suspect" ? "Completeness checks flagged this snapshot: retention ignores it as a basis for pruning." : "Completeness note"}</p>
+          <ul className="list-disc pl-4">{d.expectations.findings.map((f, i) => <li key={i}>{f.message}</li>)}</ul>
+        </div>
       )}
       <p className="mt-1 max-w-2xl text-xs text-muted-foreground">{d.storage_note}</p>
     </div>

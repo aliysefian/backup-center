@@ -71,3 +71,22 @@ test("viewer sees no mutating actions", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Verify SHA-256" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Pin/ })).toHaveCount(0);
 });
+
+test("summary shows observed vs expected, the previous snapshot and the completeness flag", async ({ page }) => {
+  await mockApi(page, routes({
+    "GET /snapshots/:id/inventory": {
+      snapshot_id: SNAP, storage_mode: "restic", file_count: 3, logical_size: 300, indexed_files: 3, previous_snapshot_id: SNAP2,
+      resources: [{ name: "media", files: 3, bytes: 300, previous: { files: 10, bytes: 1000 }, expected: { min_files: 10, max_shrink_percent: 20, action: "warn" } }],
+      expectations: { status: "suspect", findings: [{ resource: "media", code: "below_min_files", message: "media: 3 files, expected at least 10", suspect: true }] },
+      storage_note: "Content is stored deduplicated and encrypted in the restic repository under repositories/.",
+    },
+  }));
+  await page.goto(`/snapshots/${SNAP}`);
+  const media = page.getByTestId("resource-media");
+  await expect(media.getByText("observed 3 files")).toBeVisible();
+  await expect(media.getByText(/previous snapshot 10 files/)).toBeVisible();
+  await expect(media.getByText(/\(-70% files\)/)).toBeVisible();
+  await expect(media.getByText(/at least 10 files; no more than 20% smaller than before/)).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Completeness checks flagged this snapshot" })).toBeVisible();
+  await expect(page.getByText("media: 3 files, expected at least 10")).toBeVisible();
+});

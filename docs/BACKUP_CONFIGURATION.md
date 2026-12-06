@@ -160,6 +160,8 @@ Paths are resolved with traversal and symlink-escape protection; an unsafe path 
 | `allow_empty` | `false` | an empty directory is expected. Without it, 0 files when the previous snapshot had files is always a finding, and an empty first run is a note |
 | `action` | `warn` | `warn`: the job ends `COMPLETED_WITH_WARNINGS` and the snapshot is flagged `suspect`. `fail`: the backup is quarantined and not published |
 
+The snapshot page (Summary, Contents) shows each directory's observed file count and size next to the previous snapshot's and the checks currently configured, and lists the stored findings. Note that the expectations shown are the *current* configuration, which may differ from the one in force when the snapshot was taken; the findings are what was recorded at backup time.
+
 A `suspect` snapshot is never counted by retention: it cannot become the "last known-good" and it cannot make older clean snapshots expire, so a bad run never causes good history to be pruned. Once a clean snapshot exists after it, the suspect one ages out like any other. The findings are stored in the snapshot `verification.expectations` and in the job warnings. Existing sources are unaffected until they have a previous snapshot with files and then transfer none.
 
 **Symlink policies** (rsync flags in `providers/rsync/runner.py`):
