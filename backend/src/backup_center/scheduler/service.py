@@ -165,6 +165,7 @@ class Scheduler:
         for key in resolve:
             notify.resolve(key)
         self._storage_alerts()
+        self._metadata_backup()
         self._cleanup()
         self._prune_heartbeats()
 
@@ -179,6 +180,28 @@ class Scheduler:
                 jobsvc.enqueue(s, source_id, kind=kind, trigger="scheduled", params=params, delay_seconds=0)
         except jobsvc.ActiveJobExists:
             pass
+
+    def _metadata_backup(self) -> None:
+        """Daily encrypted backup of metadata.db (opt-in) and an alert when it is configured but stale or impossible."""
+        from ..services import metadata_backup as mb
+
+        st = self.settings
+        if st.metadata_backup_dir is None:
+            return
+        try:
+            if mb.due(st):
+                side = mb.create(st)
+                log.info("metadata backup %s (%d bytes)", side["file"], side["cipher_bytes"])
+            state = mb.status(st)
+            stale = not state["key_readable"] or state["age_hours"] is None or state["age_hours"] > 2 * st.metadata_backup_interval_hours
+            reason = "the encryption key is not readable" if not state["key_readable"] else "no recent backup exists"
+        except Exception as e:  # noqa: BLE001
+            log.exception("metadata backup failed")
+            stale, reason = True, f"{type(e).__name__}: {e}"
+        if stale:
+            notify.notify("metadata_backup_stale", "Metadata database backup is stale or failing", f"Users, sources and the audit log are not recoverable from a recent backup: {reason}.", dedup_key="metadata_backup")
+        else:
+            notify.resolve("metadata_backup")
 
     def _storage_alerts(self) -> None:
         st = self.settings

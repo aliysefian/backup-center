@@ -351,6 +351,40 @@ def rebuild_index() -> None:
     raise typer.Exit(1 if res["rejected"] else 0)
 
 
+@admin_app.command("backup-metadata")
+def backup_metadata() -> None:
+    """Take an encrypted online backup of metadata.db now (needs BC_METADATA_BACKUP_DIR)."""
+    from ..services import metadata_backup as mb
+
+    try:
+        side = mb.create(get_settings())
+    except mb.MetadataBackupError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(json.dumps(side, indent=2))
+
+
+@admin_app.command("restore-metadata")
+def restore_metadata(source: Path = typer.Option(..., "--from", help="a metadata-*.bcmeta file"), dest: Path = typer.Option(..., "--to", help="a NEW path; existing files are never overwritten")) -> None:
+    """Decrypt and verify a metadata backup into a new file (never touches the live database)."""
+    from ..services import metadata_backup as mb
+
+    try:
+        res = mb.restore(get_settings(), source, dest)
+    except mb.MetadataBackupError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(json.dumps(res, indent=2))
+
+
+@admin_app.command("metadata-status")
+def metadata_status() -> None:
+    """Show metadata backup age and escrow readiness."""
+    from ..services import metadata_backup as mb
+
+    typer.echo(json.dumps(mb.status(get_settings()), indent=2))
+
+
 @admin_app.command("init")
 def init() -> None:
     """Idempotent initialisation (used by the compose `init` service): storage layout, migrations, first admin, seed config."""

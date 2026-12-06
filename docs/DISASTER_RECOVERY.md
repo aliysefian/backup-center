@@ -176,7 +176,29 @@ Restore from an offsite copy if available. restic can rebuild some metadata (`re
 
 `BACKUP_ROOT/data/metadata.db` is an SQLite database in WAL mode (with `-wal` and `-shm` files). **It is not part of any snapshot.** Contents: users and sessions, source definitions and their revisions, job history and logs, the snapshot index (`snapshots`, `snapshot_files`), verification history, audit log, notification settings and alert state.
 
-### 5.1 Back it up
+### 5.1 Built-in encrypted backup (recommended)
+
+Opt-in and off by default. Mount a directory that is **not** under `data/` (ideally another disk, or a path synced offsite) into the `scheduler` and `worker` containers and set:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BC_METADATA_BACKUP_DIR` | unset (disabled) | where `metadata-<UTC time>.bcmeta` and a `.json` sidecar are written; refused when it is inside the data directory |
+| `BC_METADATA_BACKUP_INTERVAL_HOURS` | `24` | the scheduler takes a new backup when the newest is older |
+| `BC_METADATA_BACKUP_KEEP` | `14` | number of archives kept |
+
+Each backup uses the SQLite online backup API (safe while the stack runs), is checked with `PRAGMA integrity_check`, and is encrypted with AES-256-GCM using the **offsite key** (`offsite_key`), so that key's escrow ([section 2](#2-secrets-and-escrow)) is also what protects these backups. If the key is unreadable the feature does nothing and the alert `metadata_backup_stale` fires; the application itself is unaffected. The same alert fires when no backup is newer than twice the interval.
+
+```bash
+docker compose exec worker backup-center admin backup-metadata        # take one now
+docker compose exec worker backup-center admin metadata-status        # age, key readable, count
+docker compose exec worker backup-center admin restore-metadata --from /meta/metadata-20261206T031500Z.bcmeta --to /app/recovery/metadata-restored.db
+```
+
+`restore-metadata` writes to a **new** path and never overwrites anything; it verifies the checksum from the sidecar and runs `integrity_check`. Swap the restored file in yourself (section 5.2). The sidecar lists the schema revision, row counts and the **names** (not contents) of the files in the secrets directory so a rebuild knows what to re-supply.
+
+**Not covered:** uploaded private keys and notification secrets under `data/secrets` are not in this archive. Keep the tar step below for them (or an equivalent), and keep `restic_password`, `manifest_signing_key` and `offsite_key` in your escrow. `admin rebuild-index` can rebuild only the snapshot index from signed manifests: users, sources, schedules, jobs, alerts and the audit log come back only from a metadata backup.
+
+### 5.1a Manual backup (alternative)
 
 Never copy the file with `cp` while the stack runs (the WAL is not included). Use the SQLite online backup, from the host, as the user that owns `BACKUP_ROOT`, writing to a **different** disk:
 
