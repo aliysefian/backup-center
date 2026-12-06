@@ -123,7 +123,7 @@ export function sourceFixture(over: Record<string, unknown> = {}) {
         databases: [{ name: "appdb", enabled: true, required: true, required_schemas: [], required_tables: [], required_extensions: [], min_row_counts: {}, queries: [], media_references: [] }],
       },
       directories: [{ name: "media", remote_path: "/var/www/media/", required: true, incremental: true, excludes: [], symlinks: "skip", bandwidth_limit_kbps: null, timeout_seconds: 600, verify_archives: true }],
-      schedule: { enabled: true, time: "03:00", timezone: "Asia/Tehran", misfire_policy: "run_once" },
+      schedule: { enabled: true, times: ["03:00"], timezone: "Asia/Tehran", misfire_policy: "run_once" },
       verification: { checksum: "sha256", verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false },
       retention: { daily: 14, weekly: 8, monthly: 12, yearly: 2 },
       consistency: { mode: "best_effort", freeze_command: [], unfreeze_command: [], snapshot_command: [], snapshot_release_command: [] },

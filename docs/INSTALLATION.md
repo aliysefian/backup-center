@@ -33,7 +33,7 @@ Variables read by `docker-compose.yml` (all in `.env.example`):
 | `BACKUP_ROOT` | `/srv/backup-center` | Host directory holding all persistent data. Required; Compose refuses to start without it. Absolute path. |
 | `APP_PORT` | `8080` | Published port of the web UI |
 | `APP_TIMEZONE` | `Asia/Tehran` | `BC_TIMEZONE`: timestamps in snapshot paths and retention day boundaries |
-| `BACKUP_SCHEDULE`, `BACKUP_RETENTION_*`, `APP_TIMEZONE` | `03:00`, 14/8/12/2, `Asia/Tehran` | Passed as `BC_BACKUP_SCHEDULE`, `BC_RETENTION_*`, `BC_TIMEZONE`. They are the defaults for any YAML or API source that omits `schedule.time`, `schedule.timezone` or `retention.*`; values written in a source always win. (The Settings "defaults" form is only stored as UI prefill and is not applied server-side.) |
+| `BACKUP_SCHEDULE`, `BACKUP_RETENTION_*`, `APP_TIMEZONE` | `03:00`, 14/8/12/2, `Asia/Tehran` | Passed as `BC_BACKUP_SCHEDULE`, `BC_RETENTION_*`, `BC_TIMEZONE`. They are the defaults for any YAML or API source that omits `schedule.times`, `schedule.timezone` or `retention.*`; values written in a source always win. (The Settings "defaults" form is only stored as UI prefill and is not applied server-side.) |
 | `MAX_PARALLEL_JOBS` | `1` | `BC_MAX_PARALLEL_JOBS` |
 | `BACKUP_RETRY_ATTEMPTS` | `3` | `BC_RETRY_ATTEMPTS` |
 | `RESTORE_TEST_ENABLED` | `true` | `BC_RESTORE_TEST_ENABLED`; when false restores are not tested and jobs end with warnings |

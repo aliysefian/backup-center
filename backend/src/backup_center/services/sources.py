@@ -15,7 +15,7 @@ from ..core.config import Settings, SourceConfig, load_config_file
 from ..models import Job, Snapshot, Source, SourceRevision
 from ..models.base import utcnow
 from ..providers.proc import run
-from ..scheduler.timeutil import next_occurrence
+from ..scheduler.timeutil import next_occurrence_of_any
 
 
 class SecretError(ValueError):
@@ -92,7 +92,7 @@ def upsert_source(s: Session, cfg: SourceConfig, actor: str | None) -> tuple[Sou
         s.add(SourceRevision(source_id=cfg.id, revision=src.revision, config=data, created_by=actor))
         src.next_run_at = None  # recompute schedule
     if cfg.enabled and cfg.schedule.enabled and src.next_run_at is None:
-        src.next_run_at = next_occurrence(cfg.schedule.time, cfg.schedule.timezone, utcnow())
+        src.next_run_at = next_occurrence_of_any(cfg.schedule.times, cfg.schedule.timezone, utcnow())
     return src, created
 
 

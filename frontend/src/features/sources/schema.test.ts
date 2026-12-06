@@ -45,7 +45,10 @@ describe("source schema", () => {
   });
   it("requires at least one database or directory", () => expect(issues(valid({ directories: [] })).join()).toContain("at least one"));
   it("validates time, timezone and retention", () => {
-    expect(issues(valid({ schedule: { ...defaultValues.schedule, time: "25:00" } })).join()).toContain("schedule.time");
+    expect(issues(valid({ schedule: { ...defaultValues.schedule, times: ["25:00"] } })).join()).toContain("schedule.times");
+    expect(issues(valid({ schedule: { ...defaultValues.schedule, times: [] } })).join()).toContain("schedule.times");
+    expect(issues(valid({ schedule: { ...defaultValues.schedule, times: ["03:00", "03:00"] } })).join()).toContain("Duplicate time");
+    expect(issues(valid({ schedule: { ...defaultValues.schedule, times: ["03:00", "15:00"] } })).join()).not.toContain("schedule.times");
     expect(issues(valid({ schedule: { ...defaultValues.schedule, timezone: "Mars/Base" } })).join()).toContain("schedule.timezone");
     expect(issues(valid({ retention: { ...defaultValues.retention, daily: -1 } })).join()).toContain("retention.daily");
   });
@@ -97,7 +100,7 @@ describe("stepOfField", () => {
     expect(stepOfField("ssh.host")).toBe(0);
     expect(stepOfField("pg.databases.0.name")).toBe(1);
     expect(stepOfField("directories.0.name")).toBe(2);
-    expect(stepOfField("schedule.time")).toBe(3);
+    expect(stepOfField("schedule.times")).toBe(3);
     expect(stepOfField("retention.daily")).toBe(4);
   });
 });

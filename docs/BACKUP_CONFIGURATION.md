@@ -45,7 +45,7 @@ sources:
     directories:
       - { name: media,            remote_path: /var/www/application/media/, symlinks: preserve_safe, excludes: ["*.tmp", "cache/"] }
       - { name: existing-backups, remote_path: /var/backups/application/ }
-    schedule:     { enabled: true, time: "03:00", timezone: Asia/Tehran, misfire_policy: run_once }
+    schedule:     { enabled: true, times: ["03:00"], timezone: Asia/Tehran, misfire_policy: run_once }
     verification: { checksum: sha256, verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false }
     retention:    { daily: 14, weekly: 8, monthly: 12, yearly: 2 }
     consistency:  { mode: best_effort }
@@ -195,7 +195,7 @@ docker:
 | Field | Default | Validation / meaning |
 | --- | --- | --- |
 | `enabled` | `true` | |
-| `time` | `BACKUP_SCHEDULE` (`03:00`) | `HH:MM` local time (ISO time accepted) |
+| `times` | `[BACKUP_SCHEDULE]` (`["03:00"]`) | 1–24 daily `HH:MM` local times, e.g. `["03:00", "15:00"]` for two backups a day. Normalised, de-duplicated and sorted. The legacy single `time: "03:00"` key is still accepted and read as `times: ["03:00"]`; setting both is an error |
 | `timezone` | `APP_TIMEZONE` (`Asia/Tehran`) | IANA zone name |
 | `misfire_policy` | `run_once` | `run_once` or `skip` |
 
@@ -270,7 +270,7 @@ For each directory the pipeline lists the source (`rsync --list-only`), syncs, l
 * **Misfire policy.** If the scheduler was down and finds a run overdue by more than `BC_MISFIRE_GRACE_SECONDS` (6 h): `run_once` enqueues exactly one catch-up job (marked `misfire: true`), `skip` enqueues nothing. Either way there is never a backlog of missed days. Overdue by less than the grace period runs normally.
 * If the source already has an active job when a run is due: a **backup** already active or queued means the scheduled run is skipped and logged; a **maintenance** job (repository check, retention, verify, export, restore test) holding the source defers the backup, which is retried on every scheduler tick (10 s) until the maintenance job ends or the misfire grace period (6 h) is exceeded, after which the misfire policy applies.
 * Retention runs after a **scheduled** backup completes successfully; manual and CLI backups do not trigger it. The scheduler also enqueues an hourly connection test per idle source and periodic repository checks ([OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#scheduled-maintenance)).
-* The global variables `BACKUP_SCHEDULE`, `APP_TIMEZONE` and `BACKUP_RETENTION_*` in `.env` are the defaults for any source (YAML or API) that omits `schedule.time`, `schedule.timezone` or `retention.*`. Explicit values in the source win. The Settings "defaults" form is stored for UI prefill only; it is not applied server-side.
+* The global variables `BACKUP_SCHEDULE`, `APP_TIMEZONE` and `BACKUP_RETENTION_*` in `.env` are the defaults for any source (YAML or API) that omits `schedule.times`, `schedule.timezone` or `retention.*`. Explicit values in the source win. The Settings "defaults" form is stored for UI prefill only; it is not applied server-side.
 
 ## 5. Running a backup manually
 

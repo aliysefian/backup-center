@@ -13,6 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { Field } from "@/components/field";
+import { ScheduleTimes } from "@/components/schedule-times";
 import { ErrorPanel } from "@/components/error-panel";
 import { Pill } from "@/components/status";
 import { cn } from "@/lib/utils";
@@ -373,8 +374,8 @@ export function SourceWizard({ source }: { source?: Source }) {
               <div className="sm:col-span-2">
                 <Check1 id="sch-en" label="Run on a schedule" checked={watch("schedule.enabled")} onChange={(c) => setValue("schedule.enabled", c, { shouldDirty: true })} />
               </div>
-              <Field label="Time (HH:MM, 24h)" htmlFor="sch-time" error={err("schedule.time")}>
-                <Input id="sch-time" placeholder="03:00" aria-invalid={!!err("schedule.time")} {...register("schedule.time")} />
+              <Field label="Backup times (HH:MM, 24h)" htmlFor="sch-time-0" error={err("schedule.times")} hint="Runs every day at each time listed, e.g. 03:00 and 15:00 for two backups per day.">
+                <ScheduleTimes value={watch("schedule.times")} onChange={(t) => setValue("schedule.times", t, { shouldDirty: true, shouldValidate: true })} />
               </Field>
               <Field label="Timezone (IANA)" htmlFor="sch-tz" error={err("schedule.timezone")} hint="The schedule is evaluated in this timezone, not the browser's.">
                 <Input id="sch-tz" list="tz-list" aria-invalid={!!err("schedule.timezone")} {...register("schedule.timezone")} />
@@ -450,7 +451,7 @@ export function SourceWizard({ source }: { source?: Source }) {
                 <dt className="text-muted-foreground">SSH</dt><dd className="font-mono">{watch("ssh.username")}@{sshHost}:{sshPort}</dd>
                 <dt className="text-muted-foreground">PostgreSQL</dt><dd>{pgEnabled ? `${pgMode} · ${dbs.fields.length} database(s)` : "not backed up"}</dd>
                 <dt className="text-muted-foreground">Directories</dt><dd>{dirs.fields.length}</dd>
-                <dt className="text-muted-foreground">Schedule</dt><dd>{watch("schedule.enabled") ? `${watch("schedule.time")} ${watch("schedule.timezone")}` : "manual only"}</dd>
+                <dt className="text-muted-foreground">Schedule</dt><dd>{watch("schedule.enabled") ? `${watch("schedule.times").join(", ")} ${watch("schedule.timezone")}` : "manual only"}</dd>
                 <dt className="text-muted-foreground">Secrets</dt>
                 <dd className="flex flex-wrap gap-1">
                   <span>private key <Stored present={secrets.private_key_present || !!watch("private_key")} /></span>

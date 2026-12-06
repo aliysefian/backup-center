@@ -100,7 +100,8 @@ const base = z.object({
   }),
   schedule: z.object({
     enabled: z.boolean(),
-    time: z.string().trim().regex(TIME_RE, "Use HH:MM (24h)"),
+    times: z.array(z.string().trim().regex(TIME_RE, "Use HH:MM (24h)")).min(1, "Add at least one time").max(24, "At most 24 times per day")
+      .refine((t) => new Set(t.map((x) => x.slice(0, 5))).size === t.length, "Duplicate time"),
     timezone: z.string().trim().refine(isValidTimezone, "Unknown IANA timezone"),
     misfire_policy: z.enum(["run_once", "skip"]),
   }),
@@ -189,7 +190,7 @@ export const defaultValues: SourceFormValues = {
   directories: [],
   dockerEnabled: false,
   docker: { containers: "", volumes: "", include_volumes: true, include_bind_mounts: true, include_config: true, compose_files: "", exclude_bind_paths: "", helper_image: "alpine", consistency: "none", _extra: {} },
-  schedule: { enabled: true, time: "03:00", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", misfire_policy: "run_once" },
+  schedule: { enabled: true, times: ["03:00"], timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", misfire_policy: "run_once" },
   verification: { verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false },
   retention: { daily: 14, weekly: 8, monthly: 12, yearly: 2 },
   consistency: { mode: "best_effort", freeze_command: "", unfreeze_command: "", snapshot_command: "", snapshot_release_command: "" },
@@ -262,7 +263,7 @@ export function buildSourceIn(v: SourceFormValues, opts: { enabled: boolean }): 
       ...(d._extra ?? {}), name: d.name.trim(), remote_path: d.remote_path.trim(), required: d.required, incremental: d.incremental, excludes: lines(d.excludes), symlinks: d.symlinks,
       bandwidth_limit_kbps: d.bandwidth_limit_kbps.trim() ? Number(d.bandwidth_limit_kbps) : null,
     })),
-    schedule: { ...v.schedule, time: v.schedule.time.trim(), timezone: v.schedule.timezone.trim() },
+    schedule: { ...v.schedule, times: [...new Set(v.schedule.times.map((t) => t.trim().slice(0, 5)))].sort(), timezone: v.schedule.timezone.trim() },
     verification: { checksum: "sha256", ...v.verification },
     retention: { ...v.retention },
     consistency: {

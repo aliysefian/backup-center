@@ -33,7 +33,7 @@ def create_source(sid: str, *, pg_mode: str = "host", consistency: dict | None =
         "ssh": {"host": "demo-prod", "port": 22, "username": "backup-reader", "connect_timeout": 15},
         "postgresql": {"mode": pg_mode, "host": "127.0.0.1", "port": 5432, "username": "backup_user", "databases": [{"name": "bookdb", "required_tables": ["public.books"], "min_row_counts": {"public.books": 3000}}], "backup_globals": True},
         "directories": [{"name": "media", "remote_path": "/var/www/application/media/", "symlinks": "preserve_safe"}],
-        "schedule": {"enabled": False, "time": "03:00", "timezone": "Asia/Tehran"},
+        "schedule": {"enabled": False, "times": ["03:00"], "timezone": "Asia/Tehran"},
     }  # fmt: skip
     if consistency:
         cfg["consistency"] = consistency
@@ -141,7 +141,7 @@ def test_scheduled_run_fires_once_and_survives_scheduler_restart():
     """Runs last: a completed scheduled backup also triggers the post-backup retention job."""
     now = datetime.now(UTC) + timedelta(minutes=1)
     hhmm = now.strftime("%H:%M")
-    code, resp = api("PUT", "/schedules/production-01", {"enabled": True, "time": hhmm, "timezone": "UTC", "misfire_policy": "run_once"})
+    code, resp = api("PUT", "/schedules/production-01", {"enabled": True, "times": [hhmm], "timezone": "UTC", "misfire_policy": "run_once"})
     assert code == 200, resp
     try:
         dc("restart", "scheduler")  # restart while the next run is pending: the persisted next_run_at must survive
@@ -158,5 +158,5 @@ def test_scheduled_run_fires_once_and_survives_scheduler_restart():
         code, jobs = api("GET", "/jobs?trigger=scheduled&kind=backup&source_id=production-01&page_size=50")
         assert len(jobs["items"]) == 1, "restarting the scheduler must not duplicate the execution"
     finally:
-        api("PUT", "/schedules/production-01", {"enabled": False, "time": "03:00", "timezone": "Asia/Tehran", "misfire_policy": "run_once"})
+        api("PUT", "/schedules/production-01", {"enabled": False, "times": ["03:00"], "timezone": "Asia/Tehran", "misfire_policy": "run_once"})
         assert backup_root().exists()

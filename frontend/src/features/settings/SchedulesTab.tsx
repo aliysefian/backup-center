@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { Field } from "@/components/field";
+import { ScheduleTimes } from "@/components/schedule-times";
 import { ErrorPanel } from "@/components/error-panel";
 import { EmptyState } from "@/components/empty-state";
 import { DefaultSkeleton } from "@/components/query-state";
@@ -32,7 +33,8 @@ export function validTimezone(tz: string): boolean {
 
 export const scheduleSchema = z.object({
   enabled: z.boolean(),
-  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM (24h)"),
+  times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM (24h)")).min(1, "Add at least one time").max(24, "At most 24 times per day")
+    .refine((t) => new Set(t).size === t.length, "Duplicate time"),
   timezone: z.string().min(1, "Timezone is required").refine(validTimezone, "Unknown timezone (use an IANA name such as Europe/Berlin)"),
   misfire_policy: z.enum(["run_once", "skip"]),
 });
@@ -67,8 +69,8 @@ function EditDialog({ row, onClose }: { row: ScheduleRow; onClose: () => void })
             <Switch id="sch-enabled" checked={form.watch("enabled")} onCheckedChange={(c) => form.setValue("enabled", c)} aria-label="Schedule enabled" />
             <Label htmlFor="sch-enabled">Scheduled backups enabled</Label>
           </div>
-          <Field label="Time (HH:MM)" htmlFor="sch-time" error={errors.time?.message}>
-            <Input id="sch-time" placeholder="03:00" aria-invalid={!!errors.time} {...form.register("time")} />
+          <Field label="Times (HH:MM)" htmlFor="sch-time-0" error={errors.times?.message ?? errors.times?.find?.((e) => e)?.message}>
+            <ScheduleTimes value={form.watch("times")} onChange={(t) => form.setValue("times", t, { shouldDirty: true, shouldValidate: form.formState.isSubmitted })} />
           </Field>
           <Field label="Timezone" htmlFor="sch-tz" error={errors.timezone?.message}>
             <Input id="sch-tz" list="tz-list" aria-invalid={!!errors.timezone} {...form.register("timezone")} />
@@ -102,14 +104,14 @@ export function SchedulesTab() {
       <div className="rounded-lg border bg-card">
         <Table>
           <TableHeader>
-            <TableRow><TableHead>Source</TableHead><TableHead>State</TableHead><TableHead>Time</TableHead><TableHead>Timezone</TableHead><TableHead>Next run</TableHead><TableHead>Missed runs</TableHead><TableHead className="w-10" /></TableRow>
+            <TableRow><TableHead>Source</TableHead><TableHead>State</TableHead><TableHead>Times</TableHead><TableHead>Timezone</TableHead><TableHead>Next run</TableHead><TableHead>Missed runs</TableHead><TableHead className="w-10" /></TableRow>
           </TableHeader>
           <TableBody>
             {q.data.map((r) => (
               <TableRow key={r.source_id}>
                 <TableCell className="font-medium">{r.name}</TableCell>
                 <TableCell>{r.enabled ? <Pill tone="info">Scheduled</Pill> : <Pill>Disabled</Pill>}</TableCell>
-                <TableCell className="font-mono">{r.schedule.time}</TableCell>
+                <TableCell className="font-mono">{r.schedule.times.join(", ")}</TableCell>
                 <TableCell>{r.schedule.timezone}</TableCell>
                 <TableCell>
                   {r.next_run_at && r.enabled ? (

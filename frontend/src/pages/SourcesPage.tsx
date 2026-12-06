@@ -114,7 +114,7 @@ export default function SourcesPage() {
                             <span tabIndex={0}><StatusBadge kind="health" value={s.health} /></span>
                           </Hint>
                         </TableCell>
-                        <TableCell>{sch.enabled && s.enabled ? <span>{sch.time} <span className="text-muted-foreground">{sch.timezone}</span></span> : <span className="text-muted-foreground">manual only</span>}</TableCell>
+                        <TableCell>{sch.enabled && s.enabled ? <span>{sch.times.join(", ")} <span className="text-muted-foreground">{sch.timezone}</span></span> : <span className="text-muted-foreground">manual only</span>}</TableCell>
                         <TableCell><Time value={s.enabled && sch.enabled ? s.next_run_at : null} tz={sch.timezone} /></TableCell>
                         <TableCell><Time value={s.last_verified_at} /></TableCell>
                         <TableCell className="whitespace-nowrap text-xs">{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</TableCell>

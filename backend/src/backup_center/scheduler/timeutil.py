@@ -19,3 +19,8 @@ def next_occurrence(hhmm: str, tz: str, after: datetime) -> datetime:
             return cand_utc
         day += timedelta(days=1)
     raise RuntimeError("unreachable")
+
+
+def next_occurrence_of_any(times: list[str], tz: str, after: datetime) -> datetime:
+    """Earliest `next_occurrence` across several daily wall-clock times."""
+    return min(next_occurrence(t, tz, after) for t in times)

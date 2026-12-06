@@ -20,7 +20,7 @@ from ..models import ACTIVE_STATES, CloudRecoveryJob, Heartbeat, Job, Lease, Rem
 from ..models.base import new_id, utcnow
 from ..monitoring import notify
 from ..services import jobs as jobsvc
-from .timeutil import next_occurrence
+from .timeutil import next_occurrence_of_any
 
 log = logging.getLogger("scheduler")
 
@@ -75,7 +75,7 @@ class Scheduler:
                     src.next_run_at = None
                     continue
                 if src.next_run_at is None:
-                    src.next_run_at = next_occurrence(sch.time, sch.timezone, now)
+                    src.next_run_at = next_occurrence_of_any(sch.times, sch.timezone, now)
                     continue
                 if src.next_run_at > now:
                     continue
@@ -83,7 +83,7 @@ class Scheduler:
                 lateness = (now - due).total_seconds()
                 misfired = lateness > self.settings.misfire_grace_seconds
                 if misfired and sch.misfire_policy == "skip":
-                    src.next_run_at = next_occurrence(sch.time, sch.timezone, now)
+                    src.next_run_at = next_occurrence_of_any(sch.times, sch.timezone, now)
                     src.last_scheduled_at = due
                     out["skipped"].append(src.id)
                     log.warning("missed schedule for %s by %ds: skipped per policy", src.id, lateness)
@@ -102,7 +102,7 @@ class Scheduler:
                     out["skipped"].append(src.id)
                     log.info("schedule for %s skipped: a backup is already active/enqueued", src.id)
                 # always advance to the next *future* occurrence: at most one catch-up job, never a backlog
-                src.next_run_at = next_occurrence(sch.time, sch.timezone, now)
+                src.next_run_at = next_occurrence_of_any(sch.times, sch.timezone, now)
                 src.last_scheduled_at = due
         return out
 

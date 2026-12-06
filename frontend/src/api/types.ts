@@ -180,7 +180,7 @@ export interface DirectoryConfig {
 }
 export interface ScheduleConfig {
   enabled: boolean;
-  time: string;
+  times: string[];
   timezone: string;
   misfire_policy: "run_once" | "skip";
 }

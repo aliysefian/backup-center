@@ -6,7 +6,7 @@ import re
 from datetime import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -339,15 +339,27 @@ class DockerConfig(Strict):
 
 class ScheduleConfig(Strict):
     enabled: bool = True
-    time: str = Field(default_factory=lambda: get_settings().backup_schedule)  # BACKUP_SCHEDULE
+    # one or more daily wall-clock times (HH:MM) in `timezone`; the legacy single `time` key is still accepted on input
+    times: list[str] = Field(default_factory=lambda: [get_settings().backup_schedule], min_length=1, max_length=24)  # BACKUP_SCHEDULE
     timezone: str = Field(default_factory=lambda: get_settings().timezone)  # APP_TIMEZONE
     misfire_policy: Literal["run_once", "skip"] = "run_once"
 
-    @field_validator("time")
+    @model_validator(mode="before")
     @classmethod
-    def _t(cls, v: str) -> str:
-        time.fromisoformat(v)
-        return v
+    def _legacy_time(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "time" in data:
+            data = dict(data)
+            legacy = data.pop("time")
+            if "times" in data:
+                raise ValueError("use either `time` or `times`, not both")
+            data["times"] = [legacy]
+        return data
+
+    @field_validator("times")
+    @classmethod
+    def _t(cls, v: list[str]) -> list[str]:
+        # normalise to zero-padded HH:MM, drop duplicates, keep chronological order
+        return sorted({time.fromisoformat(t).strftime("%H:%M") for t in v})
 
     @field_validator("timezone")
     @classmethod

@@ -4200,9 +4200,14 @@
       "title": "Enabled",
       "default": true
      },
-     "time": {
-      "type": "string",
-      "title": "Time"
+     "times": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 24,
+      "minItems": 1,
+      "title": "Times"
      },
      "timezone": {
       "type": "string",

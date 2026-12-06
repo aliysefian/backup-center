@@ -172,7 +172,7 @@ def test_defaults_follow_environment(monkeypatch, env):
     monkeypatch.setenv("BC_RETENTION_DAILY", "5")
     monkeypatch.setenv("BC_TIMEZONE", "Europe/Berlin")
     config.reset_settings_cache()
-    assert ScheduleConfig().time == "01:30" and ScheduleConfig().timezone == "Europe/Berlin"
+    assert ScheduleConfig().times == ["01:30"] and ScheduleConfig().timezone == "Europe/Berlin"
     assert RetentionConfig().daily == 5 and RetentionConfig(daily=9).daily == 9
 
 
@@ -202,3 +202,25 @@ def test_rebuild_snapshot_index_only_trusts_signed_manifests(env, tmp_path):
         snaps = s.scalars(select(Snapshot)).all()
         assert [x.job_id for x in snaps] == ["job-good"]
         assert s.scalars(select(SnapshotFile)).one().path == "databases/a.dump"
+
+
+def test_schedule_accepts_legacy_time_and_normalises_times():
+    from backup_center.core.config import ScheduleConfig
+
+    assert ScheduleConfig(time="03:00:00", timezone="UTC").times == ["03:00"]
+    assert ScheduleConfig(times=["15:00", "03:00", "15:00"], timezone="UTC").times == ["03:00", "15:00"]
+    with pytest.raises(ValueError):
+        ScheduleConfig(time="03:00", times=["04:00"], timezone="UTC")
+    with pytest.raises(ValueError):
+        ScheduleConfig(times=[], timezone="UTC")
+
+
+def test_next_occurrence_of_any_picks_earliest_slot():
+    from datetime import UTC, datetime
+
+    from backup_center.scheduler.timeutil import next_occurrence_of_any
+
+    times = ["03:00", "15:00", "21:30"]
+    assert next_occurrence_of_any(times, "UTC", datetime(2026, 1, 1, 2, 0, tzinfo=UTC)) == datetime(2026, 1, 1, 3, 0, tzinfo=UTC)
+    assert next_occurrence_of_any(times, "UTC", datetime(2026, 1, 1, 3, 0, tzinfo=UTC)) == datetime(2026, 1, 1, 15, 0, tzinfo=UTC)
+    assert next_occurrence_of_any(times, "UTC", datetime(2026, 1, 1, 22, 0, tzinfo=UTC)) == datetime(2026, 1, 2, 3, 0, tzinfo=UTC)
