@@ -300,6 +300,38 @@ def storage(s: DB, p: auth.Viewer) -> dict:
     return info
 
 
+@router.get("/sources/{source_id}/objectives/history", tags=["dashboard"])
+def objectives_history(source_id: str, s: DB, p: auth.Viewer, days: int = Query(30, ge=1, le=365)) -> dict:
+    """Observed RPO per day (the oldest the newest backup got) and restore durations over time, against the targets."""
+    from datetime import timedelta
+
+    from ...services import objectives as objsvc
+
+    src = s.get(Source, source_id)
+    if not src:
+        raise HTTPException(404, "source not found")
+    st = get_settings()
+    cfg = SourceConfig.from_stored(src.config)
+    now = utcnow()
+    since = now - timedelta(days=days)
+    times = [t for (t,) in s.execute(select(Snapshot.created_at).where(Snapshot.source_id == source_id, Snapshot.created_at > since - timedelta(days=60)))]
+    rpo = cfg.rpo_hours(st.freshness_hours)
+    rows = objsvc.daily_worst_age(times, since, now, st.timezone)
+    for r in rows:
+        r["met"] = None if r["worst_age_hours"] is None else r["worst_age_hours"] <= rpo
+    rto = cfg.objectives.rto_minutes
+    restores = []
+    for v in s.scalars(select(Verification).where(Verification.source_id == source_id, Verification.kind.in_(("restore_test", "recovery_drill")), Verification.started_at > since).order_by(Verification.started_at)):
+        if v.kind == "restore_test":
+            durs = [r.get("duration_s") or r.get("restore_duration_s") for r in (v.details or {}).get("results", [])]
+            dur = round(sum(d for d in durs if d), 1) if any(durs) else None
+        else:
+            dur = (v.details or {}).get("duration_s")
+        restores.append({"at": v.finished_at or v.started_at, "kind": v.kind, "status": v.status, "duration_seconds": dur,
+                         "met": None if rto is None or dur is None or v.status != "passed" else dur <= rto * 60})
+    return {"source_id": source_id, "days": days, "rpo_hours": rpo, "rto_minutes": rto, "daily": rows, "restores": restores}
+
+
 @router.get("/storage/health", tags=["storage"])
 def storage_health_view(s: DB, p: auth.Viewer) -> dict:
     """One view of every storage location: mount identity, capacity and single-failure-domain warnings."""

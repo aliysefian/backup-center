@@ -2,7 +2,7 @@ import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FlaskConical, RefreshCw, ShieldCheck } from "lucide-react";
-import { repositoryCheck, useIntegrity, verifySnapshot } from "@/api/queries";
+import { repositoryCheck, useIntegrity, useObjectivesHistory, verifySnapshot } from "@/api/queries";
 import { ApiError } from "@/api/client";
 import type { IntegritySource, Job } from "@/api/types";
 import { PageHeader } from "@/components/page-header";
@@ -15,6 +15,7 @@ import { StatusBadge, verifyDescriptor } from "@/components/status";
 import { EmptyState } from "@/components/empty-state";
 import { Time } from "@/components/time";
 import { IntegrityMatrix, VerificationHistory } from "@/features/integrity/matrix";
+import { ObjectivesChart } from "@/features/integrity/ObjectivesChart";
 import { useAuth } from "@/lib/auth";
 import { shortId } from "@/lib/format";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
@@ -116,6 +117,7 @@ function SourceIntegrity({ src }: { src: IntegritySource }) {
         <IntegrityMatrix rows={src.matrix} />
       )}
       <div className="space-y-3 border-t p-3">
+        <ObjectivesSection sourceId={src.source_id} />
         <div>
           <h2 className="mb-1">Repository checks</h2>
           {repoChecks.length === 0 ? (
@@ -132,6 +134,17 @@ function SourceIntegrity({ src }: { src: IntegritySource }) {
         )}
       </div>
     </Card>
+  );
+}
+
+function ObjectivesSection({ sourceId }: { sourceId: string }) {
+  const q = useObjectivesHistory(sourceId, 30);
+  if (!q.data) return null;
+  return (
+    <div>
+      <h2 className="mb-1">Recovery objectives, last 30 days</h2>
+      <ObjectivesChart h={q.data} />
+    </div>
   );
 }
 

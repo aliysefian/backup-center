@@ -498,6 +498,14 @@ export interface StorageHealth {
   warnings: SetupIssue[];
   ok: boolean;
 }
+export interface ObjectivesHistory {
+  source_id: string;
+  days: number;
+  rpo_hours: number;
+  rto_minutes: number | null;
+  daily: { date: string; worst_age_hours: number | null; snapshots: number; met: boolean | null }[];
+  restores: { at: string | null; kind: string; status: string; duration_seconds: number | null; met: boolean | null }[];
+}
 export interface SnapshotInventory {
   snapshot_id: string;
   storage_mode: string;
