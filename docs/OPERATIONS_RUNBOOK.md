@@ -136,7 +136,7 @@ Follow [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md) section 6 (rebuild) and sect
 
 Retention is configured per source (`daily`, `weekly`, `monthly`, `yearly`; defaults 14/8/12/2). The planner (`storage/retention.py`) works on snapshots that exist and are not expired:
 
-* **daily N**: keep the **newest** snapshot of each of the N most recent days that have snapshots. Days are calendar days in `BC_TIMEZONE`. If a day has several snapshots (a manual run in addition to the scheduled one), only the newest of that day counts for this rule; the others are removed unless another rule keeps them.
+* **daily N**: keep the **newest** snapshot of each of the N most recent days that have snapshots. Days are calendar days in `BC_TIMEZONE`. If a day has several snapshots (a manual run, or a source with several `schedule.times`), only the newest of that day counts for this rule; the others are removed unless another rule keeps them. Multiple daily times therefore protect against losing up to a day of data between backups, but only the last backup of each day is kept long term.
 * **weekly N / monthly N / yearly N**: the newest snapshot of each of the N most recent ISO weeks / months / years that have snapshots.
 * The **newest verified snapshot** ("last known-good") is always kept, even if all counts are zero.
 * **Pinned** snapshots are never removed; snapshots used by an active export, verify or restore-test job are protected.
