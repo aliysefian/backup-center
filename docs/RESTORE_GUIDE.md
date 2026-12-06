@@ -127,3 +127,22 @@ The Recovery wizard shows "Direct production restore" as a disabled option. This
 * Backup Center holds read-only credentials for production and the SSH account should be read-only; restoring is a manual, reviewed operation by design.
 
 If you need to restore to production: export, validate on a scratch system (section 5), then perform the production change with your normal change process.
+
+
+## Docker volumes and configuration
+
+Docker artifacts are stored under `docker/` in the snapshot. Restore them manually; there is no automated restore test for volumes.
+
+```bash
+# recreate a named volume from docker/volume-<name>.tar
+docker volume create <name>
+docker run --rm --network none -v <name>:/v -v "$PWD/docker":/b:ro alpine tar -C /v -xf /b/volume-<name>.tar
+
+# container configuration (image, env, mounts, ports) for reference when recreating containers
+less docker/containers-inspect.json
+
+# compose / env files (paths are relative to /)
+tar -C / -xf docker/compose-files.tar
+```
+
+Bind-mounted directories are restored like any other directory resource (`bind-*`). Stop the containers before restoring into a volume.

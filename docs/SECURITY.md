@@ -162,7 +162,7 @@ Plaintext on the backup disk regardless of mode: `staging/<source>/_mirror/` (a 
 
 ## 11. Production-side exposure
 
-The SSH key lets Backup Center log in as the backup user and run the commands listed in [SSH_SETUP.md](SSH_SETUP.md). A forced command is not possible; restrict the account instead (unprivileged user, read-only access, `from=`, no forwarding/pty, firewall). In docker mode the SSH user must be able to use Docker, which is equivalent to root on that host. Consistency hooks run as the SSH user and are set by admins only.
+The SSH key lets Backup Center log in as the backup user and run the commands listed in [SSH_SETUP.md](SSH_SETUP.md). A forced command is not possible; restrict the account instead (unprivileged user, read-only access, `from=`, no forwarding/pty, firewall). In docker mode, and for any source with a `docker` section, the SSH user must be able to use Docker, which is equivalent to root on that host; prefer a dedicated host for such sources and limit the account (`from=`, no forwarding). Consistency hooks run as the SSH user and are set by admins only.
 
 ## 12. Known gaps
 

@@ -155,6 +155,18 @@ export interface PostgresConfig {
   nice: number;
   databases: DatabaseConfig[];
 }
+export interface DockerConfig {
+  containers: string[];
+  volumes: string[];
+  include_volumes: boolean;
+  include_bind_mounts: boolean;
+  include_config: boolean;
+  compose_files: string[];
+  exclude_bind_paths: string[];
+  helper_image: string;
+  consistency: "none" | "pause" | "stop";
+  volume_timeout_seconds: number;
+}
 export interface DirectoryConfig {
   name: string;
   remote_path: string;
@@ -210,6 +222,7 @@ export interface SourceConfig {
   };
   postgresql: PostgresConfig | null;
   directories: DirectoryConfig[];
+  docker?: DockerConfig | null;
   schedule: ScheduleConfig;
   verification: VerificationConfig;
   retention: RetentionConfig;

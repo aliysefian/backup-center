@@ -1550,6 +1550,742 @@
     }
    }
   },
+  "/api/v1/offsite/repositories": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "List Repositories",
+    "operationId": "list_repositories_api_v1_offsite_repositories_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "type": "array",
+         "title": "Response List Repositories Api V1 Offsite Repositories Get"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Add Repository",
+    "operationId": "add_repository_api_v1_offsite_repositories_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RepositoryInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Add Repository Api V1 Offsite Repositories Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/repositories/{repo_id}": {
+   "patch": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Edit Repository",
+    "operationId": "edit_repository_api_v1_offsite_repositories__repo_id__patch",
+    "parameters": [
+     {
+      "name": "repo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Repo Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RepositoryPatch"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Edit Repository Api V1 Offsite Repositories  Repo Id  Patch"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/repositories/{repo_id}/test": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Test Repository",
+    "operationId": "test_repository_api_v1_offsite_repositories__repo_id__test_post",
+    "parameters": [
+     {
+      "name": "repo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Repo Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Test Repository Api V1 Offsite Repositories  Repo Id  Test Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/repositories/{repo_id}/recovery-points": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Recovery Points",
+    "operationId": "recovery_points_api_v1_offsite_repositories__repo_id__recovery_points_get",
+    "parameters": [
+     {
+      "name": "repo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Repo Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Recovery Points Api V1 Offsite Repositories  Repo Id  Recovery Points Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/repositories/{repo_id}/import": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Import Remote Catalog",
+    "operationId": "import_remote_catalog_api_v1_offsite_repositories__repo_id__import_post",
+    "parameters": [
+     {
+      "name": "repo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Repo Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Import Remote Catalog Api V1 Offsite Repositories  Repo Id  Import Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/repositories/{repo_id}/multipart-cleanup": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Cleanup Multipart",
+    "operationId": "cleanup_multipart_api_v1_offsite_repositories__repo_id__multipart_cleanup_post",
+    "parameters": [
+     {
+      "name": "repo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Repo Id"
+      }
+     },
+     {
+      "name": "confirm",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Confirm"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Cleanup Multipart Api V1 Offsite Repositories  Repo Id  Multipart Cleanup Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/catalog": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Remote Catalog",
+    "operationId": "remote_catalog_api_v1_offsite_catalog_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "type": "array",
+         "title": "Response Remote Catalog Api V1 Offsite Catalog Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/jobs": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "List Jobs",
+    "operationId": "list_jobs_api_v1_offsite_jobs_get",
+    "parameters": [
+     {
+      "name": "repository_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Repository Id"
+      }
+     },
+     {
+      "name": "snapshot_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Snapshot Id"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Page Size"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response List Jobs Api V1 Offsite Jobs Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/stats": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Repository Stats",
+    "operationId": "repository_stats_api_v1_offsite_stats_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Repository Stats Api V1 Offsite Stats Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/jobs/{job_id}/retry": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Retry Job",
+    "operationId": "retry_job_api_v1_offsite_jobs__job_id__retry_post",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Retry Job Api V1 Offsite Jobs  Job Id  Retry Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/jobs/{job_id}/cancel": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Cancel Job",
+    "operationId": "cancel_job_api_v1_offsite_jobs__job_id__cancel_post",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Cancel Job Api V1 Offsite Jobs  Job Id  Cancel Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/backfill": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Backfill",
+    "operationId": "backfill_api_v1_offsite_backfill_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/BackfillInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Backfill Api V1 Offsite Backfill Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/recovery": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "List Cloud Recovery",
+    "operationId": "list_cloud_recovery_api_v1_offsite_recovery_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "type": "array",
+         "title": "Response List Cloud Recovery Api V1 Offsite Recovery Get"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Start Recovery",
+    "operationId": "start_recovery_api_v1_offsite_recovery_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RecoverInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Start Recovery Api V1 Offsite Recovery Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/verification": {
+   "post": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Start Remote Verification",
+    "operationId": "start_remote_verification_api_v1_offsite_verification_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RecoverInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Start Remote Verification Api V1 Offsite Verification Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/offsite/recovery/{job_id}/files/{path}": {
+   "get": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Download Recovered",
+    "operationId": "download_recovered_api_v1_offsite_recovery__job_id__files__path__get",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     },
+     {
+      "name": "path",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Path"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/health": {
    "get": {
     "tags": [
@@ -2332,6 +3068,34 @@
  },
  "components": {
   "schemas": {
+   "BackfillInput": {
+    "properties": {
+     "repository_id": {
+      "type": "string",
+      "title": "Repository Id"
+     },
+     "snapshot_ids": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "minItems": 1,
+      "title": "Snapshot Ids"
+     },
+     "confirm": {
+      "type": "boolean",
+      "title": "Confirm",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "repository_id",
+     "snapshot_ids"
+    ],
+    "title": "BackfillInput"
+   },
    "ChangePasswordIn": {
     "properties": {
      "current_password": {
@@ -2528,14 +3292,15 @@
       ],
       "title": "Requested By"
      },
-     "config_revision": {
-      "type": "integer",
-      "title": "Config Revision"
-     },
      "params": {
       "additionalProperties": true,
       "type": "object",
-      "title": "Params"
+      "title": "Params",
+      "default": {}
+     },
+     "config_revision": {
+      "type": "integer",
+      "title": "Config Revision"
      },
      "stage_durations": {
       "additionalProperties": {
@@ -2633,7 +3398,6 @@
      "warnings",
      "cancel_requested",
      "config_revision",
-     "params",
      "stage_durations",
      "result",
      "report_path",
@@ -2793,6 +3557,12 @@
        }
       ],
       "title": "Requested By"
+     },
+     "params": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Params",
+      "default": {}
      }
     },
     "type": "object",
@@ -2921,6 +3691,24 @@
     ],
     "title": "Page[SnapshotOut]"
    },
+   "RecoverInput": {
+    "properties": {
+     "repository_id": {
+      "type": "string",
+      "title": "Repository Id"
+     },
+     "snapshot_id": {
+      "type": "string",
+      "title": "Snapshot Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "repository_id",
+     "snapshot_id"
+    ],
+    "title": "RecoverInput"
+   },
    "RecoveryIn": {
     "properties": {
      "snapshot_id": {
@@ -2976,6 +3764,319 @@
      "source_id"
     ],
     "title": "RepoCheckIn"
+   },
+   "RepositoryInput": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "recovery_repository_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Recovery Repository Id"
+     },
+     "provider": {
+      "type": "string",
+      "enum": [
+       "aws",
+       "parspack",
+       "s3"
+      ],
+      "title": "Provider"
+     },
+     "bucket": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 3,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]+[a-zA-Z0-9]$",
+      "title": "Bucket"
+     },
+     "endpoint": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Endpoint"
+     },
+     "region": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Region"
+     },
+     "prefix": {
+      "type": "string",
+      "title": "Prefix",
+      "default": "backup-center"
+     },
+     "addressing_style": {
+      "type": "string",
+      "enum": [
+       "auto",
+       "path",
+       "virtual"
+      ],
+      "title": "Addressing Style",
+      "default": "auto"
+     },
+     "storage_class": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[A-Z0-9_]+$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Storage Class"
+     },
+     "server_side_encryption": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "AES256",
+         "aws:kms"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Server Side Encryption"
+     },
+     "kms_key_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Kms Key Id"
+     },
+     "replication_time_utc": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Replication Time Utc"
+     },
+     "min_retention_days": {
+      "type": "integer",
+      "maximum": 3650.0,
+      "minimum": 0.0,
+      "title": "Min Retention Days",
+      "default": 0
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": false
+     },
+     "require_immutability": {
+      "type": "boolean",
+      "title": "Require Immutability",
+      "default": false
+     },
+     "assignments": {
+      "additionalProperties": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "type": "object",
+      "title": "Assignments"
+     },
+     "access_key_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 256
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Access Key Id"
+     },
+     "secret_access_key": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 256
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Secret Access Key"
+     },
+     "session_token": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 4096
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Session Token"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name",
+     "provider",
+     "bucket"
+    ],
+    "title": "RepositoryInput"
+   },
+   "RepositoryPatch": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enabled"
+     },
+     "assignments": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assignments"
+     },
+     "require_immutability": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Require Immutability"
+     },
+     "replication_time_utc": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Replication Time Utc"
+     },
+     "min_retention_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 3650.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min Retention Days"
+     },
+     "access_key_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Access Key Id"
+     },
+     "secret_access_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Secret Access Key"
+     },
+     "session_token": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Session Token"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "RepositoryPatch"
    },
    "ResourceOut": {
     "properties": {
@@ -3101,13 +4202,11 @@
      },
      "time": {
       "type": "string",
-      "title": "Time",
-      "default": "03:00"
+      "title": "Time"
      },
      "timezone": {
       "type": "string",
-      "title": "Timezone",
-      "default": "Asia/Tehran"
+      "title": "Timezone"
      },
      "misfire_policy": {
       "type": "string",

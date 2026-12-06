@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,9 +18,11 @@ from ..core.db import session_scope
 from ..core.paths import find_escaping_symlinks
 from ..models import Job, JobResource, Snapshot, SnapshotFile
 from ..models.base import new_id
+from ..providers.docker.remote import ContainerInfo, RemoteDocker, bind_mounts, volume_mounts
 from ..providers.postgresql.local import list_archive
 from ..providers.postgresql.remote import RemotePostgres, ssh_tunnel, tunnel_dump
 from ..providers.proc import CommandError
+from ..providers.proc import run as run_cmd
 from ..providers.rsync import runner as rsync
 from ..providers.ssh import ops as sshops
 from ..providers.ssh.client import SSHClient, ssh_failure_kind
@@ -90,7 +94,7 @@ class TransientFailure(Exception):
 @dataclass
 class DumpInfo:
     name: str
-    kind: str  # database | globals
+    kind: str  # database | globals | volume | dockerconfig
     remote_name: str
     size: int = 0
     source_sha: str = ""
@@ -101,6 +105,7 @@ class DumpInfo:
     tool_version: str = ""
     started: str = ""
     finished: str = ""
+    subdir: str = "databases"  # directory inside the job payload
 
 
 @dataclass
@@ -129,6 +134,10 @@ class Run:
     frozen: bool = False
     snapshot_hook: bool = False
     tunnel_used: bool = False
+    docker: RemoteDocker | None = None
+    containers: dict[str, ContainerInfo] = field(default_factory=dict)
+    docker_paused: list[str] = field(default_factory=list)
+    docker_stopped: list[str] = field(default_factory=list)
 
 
 def _cfg_dir(cfg: SourceConfig, name: str) -> DirectoryConfig:
@@ -149,6 +158,7 @@ def execute_backup(ctx: JobContext) -> str:
         stage_preflight(run)
         stage_prepare(run)
         stage_database_backup(run)
+        stage_docker_backup(run)
         stage_file_transfer(run)
         _release_hooks(run)  # the consistency window ends once all data has been captured
         stage_checksum(run)
@@ -164,6 +174,7 @@ def _release_hooks(run: Run) -> None:
     ctx = run.ctx
     cfg = ctx.cfg.consistency
     run.ssh.should_cancel = None
+    _release_containers(run)
     if run.frozen:
         run.frozen = False
         if cfg.unfreeze_command:
@@ -176,6 +187,21 @@ def _release_hooks(run: Run) -> None:
         if cfg.snapshot_release_command:
             r = run.ssh.exec(cfg.snapshot_release_command, timeout=120, check=False)
             ctx.log("INFO" if r.ok else "ERROR", "snapshot release hook executed" if r.ok else f"snapshot release failed: {r.tail(300)}")
+
+
+def _release_containers(run: Run) -> None:
+    """Resume / restart containers paused or stopped for a consistent copy. Idempotent; also runs on the failure path."""
+    if run.docker is None:
+        return
+    for action, names in (("unpause", run.docker_paused), ("start", run.docker_stopped)):
+        pending, names[:] = list(names), []
+        for name in reversed(pending):
+            try:
+                run.docker.control(action, name)
+                run.ctx.log("INFO", f"docker {action} {name}")
+            except CommandError as e:
+                run.ctx.log("ERROR", f"docker {action} {name} FAILED: {e}")
+                run.ctx.warn(f"container {name} could not be resumed ({action} failed): check production immediately")
 
 
 def _cleanup_remote(run: Run) -> None:
@@ -232,6 +258,8 @@ def stage_prepare(run: Run) -> None:
             ctx.declare_resource("database", db.name, db.required)
         if cfg.postgresql.backup_globals and cfg.enabled_databases():
             ctx.declare_resource("globals", "globals", False)
+    if cfg.docker:
+        _prepare_docker(run)
     for d in cfg.directories:
         ctx.declare_resource("directory", d.name, d.required)
     c = cfg.consistency
@@ -244,6 +272,142 @@ def stage_prepare(run: Run) -> None:
         run.snapshot_hook = True
         run.ssh.exec(c.snapshot_command, timeout=600)
     ctx.log("INFO", f"consistency mode: {c.mode}")
+
+
+def _safe_name(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", s).strip("._-")[:50] or "x"
+
+
+def _docker_volumes(run: Run) -> list[str]:
+    dc = run.ctx.cfg.docker
+    assert dc
+    vols = list(dc.volumes)
+    if dc.include_volumes:
+        for info in run.containers.values():
+            vols += [v for v in volume_mounts(info) if v not in vols]
+    return vols
+
+
+def _prepare_docker(run: Run) -> None:
+    """Inspect the selected containers, declare their volumes/config as resources and turn bind mounts into directories."""
+    ctx, cfg = run.ctx, run.ctx.cfg
+    dc = cfg.docker
+    assert dc
+    (run.job_dir / "docker").mkdir(exist_ok=True)
+    run.docker = RemoteDocker(run.ssh, dc)
+    for name in dc.containers:
+        run.containers[name] = run.docker.inspect(name)
+    for vol in _docker_volumes(run):
+        ctx.declare_resource("volume", vol, vol in dc.volumes)
+    if dc.include_config and dc.containers:
+        ctx.declare_resource("dockerconfig", "containers", True)
+    if dc.compose_files:
+        ctx.declare_resource("dockerconfig", "compose", True)
+    if dc.include_bind_mounts:
+        known = {d.remote_path.rstrip("/") for d in cfg.directories}
+        added: list[DirectoryConfig] = []
+        for cname, info in run.containers.items():
+            for m in bind_mounts(info, dc.exclude_bind_paths):
+                src = m["source"]
+                if src in known:
+                    continue
+                if not run.ssh.exec_shell(f"test -d {shlex.quote(src)}", check=False, timeout=30).ok:
+                    ctx.log("INFO", f"bind mount {src} ({cname}) is not a directory: skipped")
+                    continue
+                known.add(src)
+                added.append(DirectoryConfig(name=f"bind-{_safe_name(cname)}-{_safe_name(src.rsplit('/', 1)[-1])}"[:63], remote_path=src, required=False))
+                ctx.log("INFO", f"bind mount {src} ({cname}) -> directory resource {added[-1].name}")
+        names = {d.name for d in cfg.directories}
+        for d in added:
+            if d.name in names:
+                d.name = f"{d.name[:55]}-{len(names)}"
+            names.add(d.name)
+        cfg.directories = [*cfg.directories, *added]
+
+
+# ------------------------------------------------------------------------------------------- DOCKER_BACKUP
+def stage_docker_backup(run: Run) -> None:
+    ctx, cfg = run.ctx, run.ctx.cfg
+    dc = cfg.docker
+    if not dc or run.docker is None:
+        return
+    rd = run.docker
+    if dc.consistency != "none":
+        ctx.log("WARNING", f"{dc.consistency} containers on production for a consistent copy: {', '.join(dc.containers)}")
+        for name in dc.containers:
+            info = run.containers[name]
+            if dc.consistency == "pause" and info.running and not info.paused:
+                run.docker_paused.append(name)  # recorded first: a half-applied pause must still be undone
+                rd.control("pause", name)
+            elif dc.consistency == "stop" and info.running:
+                run.docker_stopped.append(name)
+                rd.control("stop", name)
+    items: list[tuple[str, str, str, bool]] = []  # kind, name, remote file, required
+    for vol in _docker_volumes(run):
+        items.append(("volume", vol, f"volume-{vol}.tar", vol in dc.volumes))
+    if dc.include_config and dc.containers:
+        items.append(("dockerconfig", "containers", "containers-inspect.json", True))
+    if dc.compose_files:
+        items.append(("dockerconfig", "compose", "compose-files.tar", True))
+    for kind, name, fname, required in items:
+        ctx.check_cancel()
+        info = DumpInfo(name, kind, fname, subdir="docker", started=ctx.now().isoformat())
+        ctx.update_resource(kind, name, status="running")
+        remote_file = f"{run.remote_dir}/{fname}"
+        ctx.log("INFO", f"archiving docker {kind} {name} ...")
+        try:
+            if kind == "volume":
+                if not rd.volume_exists(name):
+                    raise CommandError(f"docker volume {name} does not exist")
+                rd.tar_volume(name, remote_file)
+            elif name == "containers":
+                rd.save_inspect(dc.containers, remote_file)
+            else:
+                rd.tar_files(dc.compose_files, remote_file)
+            info.size = sshops.remote_sizes(run.ssh, run.remote_dir, [fname]).get(fname, 0)
+            if info.size <= 0:
+                raise CommandError(f"archive of {kind} {name} is empty")
+            info.source_sha = sshops.remote_sha256(run.ssh, run.remote_dir, [fname]).get(fname, "")
+            if not info.source_sha:
+                raise CommandError(f"could not checksum archive of {kind} {name} on the source")
+        except CommandError as e:
+            if required:
+                raise
+            ctx.warn(f"optional resource {kind} {name} failed: {e}")
+            ctx.update_resource(kind, name, status="failed", transfer="failed", sha256="failed", details={"error": str(e)[:500]})
+            continue
+        info.finished = ctx.now().isoformat()
+        run.dumps.append(info)
+        ctx.update_resource(kind, name, bytes_total=info.size, details={"source_size": info.size})
+        ctx.log("INFO", f"docker {kind} {name}: {info.size} bytes, sha256 {info.source_sha[:16]}...")
+
+
+def _verify_docker_artifact(run: Run, d: DumpInfo) -> str | None:
+    """Structural check of a volume / config archive. Returns a failure message or None."""
+    ctx = run.ctx
+    assert d.local
+    try:
+        if d.name == "containers":
+            data = json.loads(d.local.read_text())
+            if not isinstance(data, list) or not data:
+                return f"{d.name}: docker inspect output is empty"
+            detail = {"containers": len(data)}
+        else:
+            entries = 0
+
+            def count(stream: str, _line: str) -> None:
+                nonlocal entries
+                entries += stream == "stdout"
+
+            res = run_cmd(["tar", "-tf", str(d.local)], timeout=3600, should_cancel=ctx.should_cancel, on_line=count, capture_stdout=False)
+            if not res.ok:
+                return f"{d.name}: tar archive is unreadable: {res.tail()}"
+            detail = {"entries": entries}
+    except (ValueError, OSError) as e:
+        return f"{d.name}: {e}"
+    ctx.update_resource(d.kind, d.name, archive="passed", restore="not_applicable", application="not_applicable", details={"archive": detail})
+    ctx.log("INFO", f"{d.name}: archive structure OK {detail}")
+    return None
 
 
 # ------------------------------------------------------------------------------------------- DATABASE_BACKUP
@@ -342,7 +506,7 @@ def _tunnel_backup(run: Run) -> None:
 def stage_file_transfer(run: Run) -> None:
     ctx, cfg = run.ctx, run.ctx.cfg
     ctx.set_state("FILE_TRANSFER")
-    remote = [d for d in run.dumps if not run.tunnel_used]
+    remote = [d for d in run.dumps if not (run.tunnel_used and d.subdir == "databases")]
     if remote:
         for d in remote:  # fetch one by one: per-resource progress
             ctx.check_cancel()
@@ -351,8 +515,9 @@ def stage_file_transfer(run: Run) -> None:
             def prog(done: int, _t: int | None, speed: float | None, d: DumpInfo = d) -> None:
                 ctx.progress(d.kind, d.name, min(done, d.size), d.size, speed)
 
-            rsync.pull_files(cfg.ssh, run.remote_dir, [d.remote_name], run.job_dir / "databases", should_cancel=ctx.should_cancel, on_progress=prog, total=d.size)
-            d.local = run.job_dir / "databases" / d.remote_name
+            (run.job_dir / d.subdir).mkdir(exist_ok=True)
+            rsync.pull_files(cfg.ssh, run.remote_dir, [d.remote_name], run.job_dir / d.subdir, should_cancel=ctx.should_cancel, on_progress=prog, total=d.size)
+            d.local = run.job_dir / d.subdir / d.remote_name
             ctx.progress(d.kind, d.name, d.size, d.size, None, force=True)
     for dcfg in cfg.directories:
         ctx.check_cancel()
@@ -448,7 +613,7 @@ def stage_checksum(run: Run) -> None:
                 if fh.read(5) != b"PGDMP":
                     failures.append(f"{d.name}: not a PostgreSQL custom-format archive")
         run.files.append({
-            "path": f"databases/{d.remote_name}", "resource": d.name, "size_bytes": d.size, "source_sha256": d.source_sha,
+            "path": f"{d.subdir}/{d.remote_name}", "resource": d.name, "size_bytes": d.size, "source_sha256": d.source_sha,
             "destination_sha256": d.local_sha, "verified": ok, "unstable": False,
         })  # fmt: skip
     # --- directories
@@ -509,6 +674,11 @@ def stage_archive(run: Run) -> None:
     ctx.set_state("ARCHIVE_VERIFICATION")
     failures: list[str] = []
     for d in run.dumps:
+        if d.kind in ("volume", "dockerconfig"):
+            if msg := _verify_docker_artifact(run, d):
+                ctx.update_resource(d.kind, d.name, archive="failed", status="failed")
+                failures.append(msg)
+            continue
         if d.kind == "globals":
             ctx.update_resource(d.kind, d.name, archive="not_applicable", restore="not_applicable", application="not_applicable")
             if d.local:
@@ -709,7 +879,11 @@ def _report(run: Run, manifest: dict, size: int, rel: str) -> dict:
         "file_count": len(run.files),
         "databases": [
             {"name": d.name, "kind": d.kind, "size_bytes": d.size, "sha256": d.local_sha, "server_version": d.server_version,
-             "dump_tool": d.tool_version, "started": d.started, "finished": d.finished} for d in run.dumps
+             "dump_tool": d.tool_version, "started": d.started, "finished": d.finished} for d in run.dumps if d.subdir == "databases"
+        ],
+        "docker": [
+            {"name": d.name, "kind": d.kind, "size_bytes": d.size, "sha256": d.local_sha, "started": d.started, "finished": d.finished}
+            for d in run.dumps if d.subdir == "docker"
         ],  # fmt: skip
         "directories": {n: {"files": len(i.source_inv), "unstable_files": sorted(i.unstable)[:200], **i.stats} for n, i in run.dirs.items()},
         "verification": manifest["verification"],

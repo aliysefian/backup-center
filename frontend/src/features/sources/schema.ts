@@ -46,7 +46,7 @@ export const dbSchema = z.object({
   _extra: z.record(z.unknown()).optional(),
 });
 export const dirSchema = z.object({
-  name: z.string().trim().regex(RES_NAME_RE, "Use letters, digits, '_', '.', '-'").refine((v) => v !== "databases", "'databases' is reserved"),
+  name: z.string().trim().regex(RES_NAME_RE, "Use letters, digits, '_', '.', '-'").refine((v) => v !== "databases" && v !== "docker", "'databases' and 'docker' are reserved"),
   remote_path: z.string().trim().superRefine((v, ctx) => {
     const e = remotePathError(v);
     if (e) ctx.addIssue({ code: "custom", message: e });
@@ -85,6 +85,19 @@ const base = z.object({
     _extra: z.record(z.unknown()).optional(),
   }),
   directories: z.array(dirSchema),
+  dockerEnabled: z.boolean(),
+  docker: z.object({
+    containers: z.string(),
+    volumes: z.string(),
+    include_volumes: z.boolean(),
+    include_bind_mounts: z.boolean(),
+    include_config: z.boolean(),
+    compose_files: z.string(),
+    exclude_bind_paths: z.string(),
+    helper_image: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,200}$/, "Invalid image reference"),
+    consistency: z.enum(["none", "pause", "stop"]),
+    _extra: z.record(z.unknown()).optional(),
+  }),
   schedule: z.object({
     enabled: z.boolean(),
     time: z.string().trim().regex(TIME_RE, "Use HH:MM (24h)"),
@@ -139,7 +152,19 @@ export function makeSourceSchema(editing: boolean) {
       if (seen.has(d.name)) add(["directories", i, "name"], "Duplicate directory name");
       seen.add(d.name);
     });
-    if (dbs.length === 0 && v.directories.length === 0) add(["directories"], "A source needs at least one database or directory");
+    if (v.dockerEnabled) {
+      const d = v.docker;
+      const names = [...lines(d.containers), ...lines(d.volumes)];
+      names.forEach((n) => {
+        if (!RES_NAME_RE.test(n)) add(["docker", "containers"], `Invalid docker name: ${n}`);
+      });
+      [...lines(d.compose_files), ...lines(d.exclude_bind_paths)].forEach((p) => {
+        if (!p.startsWith("/") || p.split("/").includes("..")) add(["docker", "compose_files"], `Must be an absolute path: ${p}`);
+      });
+      if (!names.length && !lines(d.compose_files).length) add(["docker", "containers"], "Select at least one container, volume or compose file");
+      if (d.consistency !== "none" && !lines(d.containers).length) add(["docker", "consistency"], "Pause/stop needs at least one container");
+    }
+    if (dbs.length === 0 && v.directories.length === 0 && !v.dockerEnabled) add(["directories"], "A source needs at least one database, directory or Docker section");
     if (v.consistency.mode === "write_freeze" && !(argv(v.consistency.freeze_command).length && argv(v.consistency.unfreeze_command).length)) {
       add(["consistency", "freeze_command"], "write_freeze requires freeze and unfreeze commands");
     }
@@ -162,6 +187,8 @@ export const defaultValues: SourceFormValues = {
   pgEnabled: false,
   pg: { mode: "host", host: "localhost", port: 5432, username: "", backup_globals: true, compression: 6, docker_container: "", databases: [], _extra: {} },
   directories: [],
+  dockerEnabled: false,
+  docker: { containers: "", volumes: "", include_volumes: true, include_bind_mounts: true, include_config: true, compose_files: "", exclude_bind_paths: "", helper_image: "alpine", consistency: "none", _extra: {} },
   schedule: { enabled: true, time: "03:00", timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", misfire_policy: "run_once" },
   verification: { verify_file_count: true, verify_file_size: true, verify_archives: true, database_restore_test: true, max_unstable_retries: 2, fail_on_unstable: false },
   retention: { daily: 14, weekly: 8, monthly: 12, yearly: 2 },
@@ -195,6 +222,15 @@ export function fromSource(s: Source): SourceFormValues {
       name: d.name, remote_path: d.remote_path, required: d.required, incremental: d.incremental, excludes: d.excludes.join("\n"), symlinks: d.symlinks,
       bandwidth_limit_kbps: d.bandwidth_limit_kbps ? String(d.bandwidth_limit_kbps) : "", _extra: omit(d, ["name", "remote_path", "required", "incremental", "excludes", "symlinks", "bandwidth_limit_kbps"]),
     })),
+    dockerEnabled: !!c.docker,
+    docker: c.docker
+      ? {
+          containers: c.docker.containers.join("\n"), volumes: c.docker.volumes.join("\n"), include_volumes: c.docker.include_volumes, include_bind_mounts: c.docker.include_bind_mounts,
+          include_config: c.docker.include_config, compose_files: c.docker.compose_files.join("\n"), exclude_bind_paths: c.docker.exclude_bind_paths.join("\n"),
+          helper_image: c.docker.helper_image, consistency: c.docker.consistency,
+          _extra: omit(c.docker, ["containers", "volumes", "include_volumes", "include_bind_mounts", "include_config", "compose_files", "exclude_bind_paths", "helper_image", "consistency"]),
+        }
+      : defaultValues.docker,
     schedule: { ...c.schedule },
     verification: {
       verify_file_count: c.verification.verify_file_count, verify_file_size: c.verification.verify_file_size, verify_archives: c.verification.verify_archives,
@@ -240,6 +276,13 @@ export function buildSourceIn(v: SourceFormValues, opts: { enabled: boolean }): 
       compression: v.pg.compression, docker_container: v.pg.mode === "docker" ? v.pg.docker_container.trim() : v.pg.docker_container.trim() || null, databases: dbs,
     };
   }
+  if (v.dockerEnabled) {
+    const d = v.docker;
+    config.docker = {
+      ...(d._extra ?? {}), containers: lines(d.containers), volumes: lines(d.volumes), include_volumes: d.include_volumes, include_bind_mounts: d.include_bind_mounts,
+      include_config: d.include_config, compose_files: lines(d.compose_files), exclude_bind_paths: lines(d.exclude_bind_paths), helper_image: d.helper_image.trim(), consistency: d.consistency,
+    };
+  }
   const body: SourceIn = { config };
   if (v.private_key.trim()) body.private_key = v.private_key.endsWith("\n") ? v.private_key : `${v.private_key}\n`;
   if (v.known_hosts.trim()) body.known_hosts = v.known_hosts.endsWith("\n") ? v.known_hosts : `${v.known_hosts}\n`;
@@ -250,7 +293,7 @@ export function buildSourceIn(v: SourceFormValues, opts: { enabled: boolean }): 
 export const STEPS = [
   { key: "connection", label: "Server Connection", fields: ["id", "name", "ssh", "private_key", "known_hosts"] },
   { key: "databases", label: "Databases", fields: ["pgEnabled", "pg", "postgres_password"] },
-  { key: "directories", label: "Remote Directories", fields: ["directories"] },
+  { key: "directories", label: "Directories & Docker", fields: ["directories", "dockerEnabled", "docker"] },
   { key: "schedule", label: "Schedule", fields: ["schedule"] },
   { key: "storage", label: "Storage & Verification", fields: ["verification", "retention", "consistency"] },
   { key: "review", label: "Review & Test", fields: [] },

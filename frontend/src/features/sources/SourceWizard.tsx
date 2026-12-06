@@ -333,6 +333,38 @@ export function SourceWizard({ source }: { source?: Source }) {
                   </details>
                 </div>
               ))}
+              <div className="space-y-2 rounded-md border p-2.5" data-testid="docker-section">
+                <Check1 id="docker-en" label="Back up Docker containers, volumes and compose files" checked={watch("dockerEnabled")} onChange={(c) => setValue("dockerEnabled", c, { shouldDirty: true })} hint="The SSH user needs access to the Docker socket (root-equivalent); see docs/SECURITY.md." />
+                {watch("dockerEnabled") && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Containers (one per line)" htmlFor="dk-c" error={err("docker.containers")} hint="Their named volumes, bind mounts and config are discovered automatically">
+                      <Textarea id="dk-c" rows={3} className="font-mono text-xs" {...register("docker.containers")} />
+                    </Field>
+                    <Field label="Extra named volumes (one per line)" htmlFor="dk-v">
+                      <Textarea id="dk-v" rows={3} className="font-mono text-xs" {...register("docker.volumes")} />
+                    </Field>
+                    <Field label="Compose / env files (absolute paths, one per line)" htmlFor="dk-cf" error={err("docker.compose_files")}>
+                      <Textarea id="dk-cf" rows={2} className="font-mono text-xs" {...register("docker.compose_files")} />
+                    </Field>
+                    <Field label="Never back up these bind paths (one per line)" htmlFor="dk-ex">
+                      <Textarea id="dk-ex" rows={2} className="font-mono text-xs" {...register("docker.exclude_bind_paths")} />
+                    </Field>
+                    <Check1 id="dk-iv" label="Archive volumes of the containers" checked={watch("docker.include_volumes")} onChange={(c) => setValue("docker.include_volumes", c, { shouldDirty: true })} />
+                    <Check1 id="dk-ib" label="Include bind-mounted directories" checked={watch("docker.include_bind_mounts")} onChange={(c) => setValue("docker.include_bind_mounts", c, { shouldDirty: true })} />
+                    <Check1 id="dk-ic" label="Save container configuration (docker inspect)" checked={watch("docker.include_config")} onChange={(c) => setValue("docker.include_config", c, { shouldDirty: true })} />
+                    <Field label="Helper image (must exist on the host)" htmlFor="dk-img" error={err("docker.helper_image")}>
+                      <Input id="dk-img" className="font-mono" {...register("docker.helper_image")} />
+                    </Field>
+                    <Field label="Consistency while copying" htmlFor="dk-cons" error={err("docker.consistency")} hint="pause freezes processes; stop causes downtime. Containers are always resumed afterwards.">
+                      <NativeSelect id="dk-cons" {...register("docker.consistency")}>
+                        <option value="none">none (live copy)</option>
+                        <option value="pause">pause containers</option>
+                        <option value="stop">stop containers</option>
+                      </NativeSelect>
+                    </Field>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

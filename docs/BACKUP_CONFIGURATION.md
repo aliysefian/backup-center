@@ -162,6 +162,34 @@ The former `postgresql.sequential` and `directories[].symlinks: copy_safe` optio
 
 `rsync` is run with `-rtD --perms --times --partial --delete-delay --no-owner --no-group --protect-args`. `--delete-delay` only deletes from the local mirror; production is read-only. Ownership is not preserved (files are owned by `BC_UID` in the backup).
 
+### `docker`
+
+Optional. Backs up Docker workloads on the production host over the same SSH connection. A source may contain only a `docker` section.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `containers` | `[]` | Containers inspected with `docker inspect`; their named volumes, bind mounts and configuration are discovered. |
+| `volumes` | `[]` | Extra named volumes to archive. |
+| `include_volumes` | `true` | Archive the named volumes mounted by `containers`. |
+| `include_bind_mounts` | `true` | Sync host directories bind-mounted into `containers` as directory resources named `bind-<container>-<dir>` (optional resources). Sockets, `/proc`, `/sys`, `/dev`, `/run` and single-file mounts are skipped. |
+| `exclude_bind_paths` | `[]` | Host paths never backed up, including sub-paths. |
+| `include_config` | `true` | Save `docker inspect` output (`docker/containers-inspect.json`). |
+| `compose_files` | `[]` | Absolute host paths of compose/env files, archived as `docker/compose-files.tar`. |
+| `helper_image` | `alpine` | Image used to `tar` a volume (read-only mount, no network). It must already exist on the host; it is never pulled. |
+| `consistency` | `none` | `pause` or `stop` the listed `containers` while data is copied. They are always unpaused/restarted afterwards, including on failure. `none` is a live, crash-consistent copy. |
+| `volume_timeout_seconds` | `3600` | Time limit per volume archive. |
+
+Each volume is archived to `docker/volume-<name>.tar`, checksummed on the host, transferred, re-checksummed and listed with `tar -tf`. The SSH user must be able to use Docker, which is root-equivalent on that host ([SECURITY.md](SECURITY.md)). Volume archives are structurally verified but there is no automatic restore test; see [RESTORE_GUIDE.md](RESTORE_GUIDE.md#docker-volumes-and-configuration).
+
+```yaml
+docker:
+  containers: [web, db]
+  volumes: [uploads]
+  compose_files: [/srv/app/docker-compose.yml, /srv/app/.env]
+  exclude_bind_paths: [/srv/app/secrets]
+  consistency: pause
+```
+
 ### `schedule`
 
 | Field | Default | Validation / meaning |

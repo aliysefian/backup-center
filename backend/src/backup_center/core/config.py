@@ -271,7 +271,7 @@ class DirectoryConfig(Strict):
     @field_validator("name")
     @classmethod
     def _name(cls, v: str) -> str:
-        if not RES_NAME_RE.match(v) or v in {"databases"}:
+        if not RES_NAME_RE.match(v) or v in {"databases", "docker"}:
             raise ValueError("invalid or reserved directory resource name")
         return v
 
@@ -290,6 +290,51 @@ class DirectoryConfig(Strict):
             if p.startswith("-") or "\n" in p or "\x00" in p:
                 raise ValueError("invalid exclude pattern")
         return v
+
+
+class DockerConfig(Strict):
+    """Docker workloads on the production host: named volumes, bind mounts and container/compose configuration."""
+
+    containers: list[str] = []  # containers whose mounts and configuration are discovered with `docker inspect`
+    volumes: list[str] = []  # additional named volumes to archive
+    include_volumes: bool = True  # archive the named volumes mounted by `containers`
+    include_bind_mounts: bool = True  # sync the host paths bind-mounted into `containers` (like a directory resource)
+    include_config: bool = True  # save `docker inspect` output for each container
+    compose_files: list[str] = []  # absolute paths of compose / env files on the host to copy
+    exclude_bind_paths: list[str] = []  # host paths never backed up even if mounted (secrets, sockets, caches)
+    helper_image: str = "alpine"  # must already exist on the host (tar runs in a throwaway container; nothing is pulled)
+    consistency: Literal["none", "pause", "stop"] = "none"  # applied to `containers` while data is copied
+    volume_timeout_seconds: int = Field(default=3600, ge=60)
+
+    @field_validator("containers", "volumes")
+    @classmethod
+    def _names(cls, v: list[str]) -> list[str]:
+        for n in v:
+            if not RES_NAME_RE.match(n):
+                raise ValueError(f"invalid docker name: {n!r}")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate names")
+        return v
+
+    @field_validator("compose_files", "exclude_bind_paths")
+    @classmethod
+    def _paths(cls, v: list[str]) -> list[str]:
+        return [_abs_path(p, "path") for p in v]
+
+    @field_validator("helper_image")
+    @classmethod
+    def _img(cls, v: str) -> str:
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,200}$", v):
+            raise ValueError("invalid image reference")
+        return v
+
+    @model_validator(mode="after")
+    def _chk(self) -> DockerConfig:
+        if not self.containers and not self.volumes and not self.compose_files:
+            raise ValueError("docker needs at least one container, volume or compose file")
+        if self.consistency != "none" and not self.containers:
+            raise ValueError("pause/stop consistency needs containers")
+        return self
 
 
 class ScheduleConfig(Strict):
@@ -355,6 +400,7 @@ class SourceConfig(Strict):
     ssh: SSHConfig
     postgresql: PostgresConfig | None = None
     directories: list[DirectoryConfig] = []
+    docker: DockerConfig | None = None
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
@@ -372,8 +418,8 @@ class SourceConfig(Strict):
         names = [d.name for d in self.directories]
         if len(set(names)) != len(names):
             raise ValueError("duplicate directory names")
-        if self.postgresql is None and not self.directories:
-            raise ValueError("a source needs at least one database or directory")
+        if self.postgresql is None and not self.directories and self.docker is None:
+            raise ValueError("a source needs at least one database, directory or docker section")
         if self.postgresql:
             for db in self.postgresql.databases:
                 for ref in db.media_references:

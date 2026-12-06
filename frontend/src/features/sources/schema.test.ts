@@ -101,3 +101,20 @@ describe("stepOfField", () => {
     expect(stepOfField("retention.daily")).toBe(4);
   });
 });
+
+describe("docker section", () => {
+  const docker = { ...defaultValues.docker, containers: "web\ndb" };
+  it("is omitted unless enabled", () => expect(buildSourceIn(valid(), { enabled: true }).config.docker).toBeUndefined());
+  it("builds the docker config from line lists", () => {
+    const body = buildSourceIn(valid({ dockerEnabled: true, docker: { ...docker, consistency: "pause" } }), { enabled: true });
+    expect(body.config.docker).toMatchObject({ containers: ["web", "db"], volumes: [], consistency: "pause", helper_image: "alpine" });
+  });
+  it("lets a source be docker-only", () => {
+    expect(issues(valid({ directories: [], dockerEnabled: true, docker }))).toEqual([]);
+  });
+  it("rejects bad names, relative paths and pause without containers", () => {
+    expect(issues(valid({ dockerEnabled: true, docker: { ...docker, containers: "web;rm" } })).join()).toContain("docker.containers");
+    expect(issues(valid({ dockerEnabled: true, docker: { ...docker, compose_files: "rel.yml" } })).join()).toContain("docker.compose_files");
+    expect(issues(valid({ dockerEnabled: true, docker: { ...docker, containers: "", volumes: "v", consistency: "stop" } })).join()).toContain("docker.consistency");
+  });
+});

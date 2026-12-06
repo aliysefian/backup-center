@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..core.config import Settings, SourceConfig
+from ..providers.docker.remote import RemoteDocker
 from ..providers.postgresql.remote import RemotePostgres
 from ..providers.proc import CommandError
 from ..providers.ssh.client import SSHClient
@@ -65,7 +66,7 @@ def source_checks(cfg: SourceConfig, ssh: SSHClient) -> list[Check]:
         out.append(Check("ssh authentication + host key", False, str(e)))
         return out  # nothing else can work
     tools = ["rsync", "sha256sum", "xargs", "nice"] + (["pg_dump", "psql", "pg_dumpall"] if cfg.postgresql and cfg.postgresql.mode == "host" else [])
-    if cfg.postgresql and cfg.postgresql.mode == "docker":
+    if (cfg.postgresql and cfg.postgresql.mode == "docker") or cfg.docker:
         tools.append("docker")
     for t in tools:
         r = ssh.exec_shell(f"command -v {t}", check=False, timeout=30)
@@ -87,11 +88,42 @@ def source_checks(cfg: SourceConfig, ssh: SSHClient) -> list[Check]:
                 out.append(Check("postgresql server", False, str(e)))
         else:
             out.append(Check("postgresql (tunnel)", True, "verified during backup", "warning"))
+    if cfg.docker:
+        out.extend(_docker_checks(cfg, ssh))
     for d in cfg.directories:
         r = ssh.exec_shell(f"test -d {_q(d.remote_path)} && test -r {_q(d.remote_path)} && test -x {_q(d.remote_path)}", check=False, timeout=30)
         out.append(Check(f"directory {d.name}", r.ok, d.remote_path if r.ok else f"not readable: {d.remote_path}", "error" if d.required else "warning"))
     c_tmp = ssh.exec_shell(f"test -d {_q(c.remote_tmp_dir)} && test -w {_q(c.remote_tmp_dir)}", check=False, timeout=30)
     out.append(Check("remote temp dir writable", c_tmp.ok, c.remote_tmp_dir))
+    return out
+
+
+def _docker_checks(cfg: SourceConfig, ssh: SSHClient) -> list[Check]:
+    dc = cfg.docker
+    assert dc
+    out: list[Check] = []
+    rd = RemoteDocker(ssh, dc)
+    try:
+        out.append(Check("docker daemon", True, f"server {rd.version()}"))
+    except CommandError as e:
+        return [Check("docker daemon", False, f"not reachable by the SSH user (docker group / socket permission?): {e}")]
+    for name in dc.containers:
+        try:
+            rd.inspect(name)
+            out.append(Check(f"container {name}", True, "found"))
+        except CommandError as e:
+            out.append(Check(f"container {name}", False, str(e)))
+    for name in dc.volumes:
+        ok = rd.volume_exists(name)
+        out.append(Check(f"volume {name}", ok, "found" if ok else "not found"))
+    if dc.volumes or dc.include_volumes:
+        ok = rd.image_exists(dc.helper_image)
+        out.append(Check(f"helper image {dc.helper_image}", ok, "present" if ok else "not present on the host (it is never pulled automatically): docker pull it first"))
+    for f in dc.compose_files:
+        r = ssh.exec_shell(f"test -f {_q(f)} && test -r {_q(f)}", check=False, timeout=30)
+        out.append(Check(f"compose file {f}", r.ok, "readable" if r.ok else "not readable"))
+    if dc.consistency != "none":
+        out.append(Check("docker consistency", True, f"{dc.consistency} will interrupt: {', '.join(dc.containers)}", "warning"))
     return out
 
 
