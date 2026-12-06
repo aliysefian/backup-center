@@ -355,7 +355,7 @@ def stage_docker_backup(run: Run) -> None:
         items.append(("dockerconfig", "compose", "compose-files.tar", True))
     for kind, name, fname, required in items:
         ctx.check_cancel()
-        info = DumpInfo(name, kind, fname, subdir="docker", started=ctx.now().isoformat())
+        dump = DumpInfo(name, kind, fname, subdir="docker", started=ctx.now().isoformat())
         ctx.update_resource(kind, name, status="running")
         remote_file = f"{run.remote_dir}/{fname}"
         ctx.log("INFO", f"archiving docker {kind} {name} ...")
@@ -368,11 +368,11 @@ def stage_docker_backup(run: Run) -> None:
                 rd.save_inspect(dc.containers, remote_file)
             else:
                 rd.tar_files(dc.compose_files, remote_file)
-            info.size = sshops.remote_sizes(run.ssh, run.remote_dir, [fname]).get(fname, 0)
-            if info.size <= 0:
+            dump.size = sshops.remote_sizes(run.ssh, run.remote_dir, [fname]).get(fname, 0)
+            if dump.size <= 0:
                 raise CommandError(f"archive of {kind} {name} is empty")
-            info.source_sha = sshops.remote_sha256(run.ssh, run.remote_dir, [fname]).get(fname, "")
-            if not info.source_sha:
+            dump.source_sha = sshops.remote_sha256(run.ssh, run.remote_dir, [fname]).get(fname, "")
+            if not dump.source_sha:
                 raise CommandError(f"could not checksum archive of {kind} {name} on the source")
         except CommandError as e:
             if required:
@@ -380,10 +380,10 @@ def stage_docker_backup(run: Run) -> None:
             ctx.warn(f"optional resource {kind} {name} failed: {e}")
             ctx.update_resource(kind, name, status="failed", transfer="failed", sha256="failed", details={"error": str(e)[:500]})
             continue
-        info.finished = ctx.now().isoformat()
-        run.dumps.append(info)
-        ctx.update_resource(kind, name, bytes_total=info.size, details={"source_size": info.size})
-        ctx.log("INFO", f"docker {kind} {name}: {info.size} bytes, sha256 {info.source_sha[:16]}...")
+        dump.finished = ctx.now().isoformat()
+        run.dumps.append(dump)
+        ctx.update_resource(kind, name, bytes_total=dump.size, details={"source_size": dump.size})
+        ctx.log("INFO", f"docker {kind} {name}: {dump.size} bytes, sha256 {dump.source_sha[:16]}...")
 
 
 def _verify_docker_artifact(run: Run, d: DumpInfo) -> str | None:
@@ -820,7 +820,7 @@ def stage_commit(run: Run) -> str:
     all_files_verified = all(f["verified"] for f in run.files)
     has_db = any(d.kind == "database" for d in run.dumps)
     restore_ok = (not has_db) or (bool(run.restore_results) and all(r["status"] == "passed" for r in run.restore_results))
-    verification = {
+    verification: dict[str, Any] = {
         "transfer_complete": all(r["transfer"] == "passed" for r in resources if r["kind"] != "globals" or r["transfer"] != "pending"),
         "checksum_passed": all_files_verified and not any(r["sha256"] == "failed" for r in resources),
         "archive_valid": not any(r["archive"] == "failed" for r in resources),

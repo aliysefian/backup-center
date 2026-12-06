@@ -24,7 +24,7 @@ loads, not that the whole application can be recovered. See
 
 ## P0: Make backups survivable and trustworthy
 
-**Status (December 2026).** Offsite copies (1) are built as an encrypted S3 archive, with replication lag and staleness alerts; restic-to-restic copy was deliberately not built. Metadata backup (2) is built as opt-in encrypted online backups with restore and age alerts; uploaded credential files and automated escrow of the keys are still operator procedures. Completeness checks (3) and per-source RPO/RTO with recovery-drill evidence (4) are built. Not yet done: scheduled drills against a real PostgreSQL server in the demo stack, published observed RPO/RTO history, and the P1 items below.
+**Status (December 2026).** P0 is built: offsite copies as an encrypted S3 archive with lag and staleness alerts (restic-to-restic copy was deliberately not built), opt-in encrypted metadata and secrets backups with an offsite copy, completeness checks, and per-source RPO/RTO with recovery-drill evidence. P1 is built: job, snapshot and retention views (item 5); per-source alerts, quiet hours, escalation, incidents and an external heartbeat (6); coverage preview, setup status, storage health and a maintenance window (7); and a release gate with retained evidence, nightly drill and migration documentation rules (8). Not done: scheduled drills against a real PostgreSQL server in the demo stack's offsite path (the offsite recovery test stubs the restore), observed RPO/RTO history over time, intraday retention, and the CI workflow changes have not been executed on a runner yet.
 
 ### 1. Managed offsite copies
 

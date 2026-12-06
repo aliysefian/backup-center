@@ -98,6 +98,14 @@ jobs:
           curl -fsS http://localhost:8080/ | grep -qi "<div id=\"root\""
       - name: Integration tests (failure scenarios included)
         run: DEMO_STACK=1 pytest tests/integration -p no:cacheprovider -x
+      - name: Release gate (new snapshot restored and verified, tested versions recorded)
+        run: |
+          EVIDENCE_DIR=evidence DEMO_STACK=1 pytest tests/integration/test_release_gate.py -p no:cacheprovider -x
+          python infrastructure/scripts/check_release_evidence.py evidence/release-evidence.json
+      - name: Keep the release evidence (restore result, restic and PostgreSQL versions)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: release-evidence, path: evidence/, retention-days: 90, if-no-files-found: warn}
       - name: Logs on failure
         if: failure()
         run: docker compose -f docker-compose.yml -f docker-compose.demo.yml logs --tail=200

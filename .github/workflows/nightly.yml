@@ -1,0 +1,37 @@
+name: nightly
+# Longer deployment test on the real demo stack: interrupted jobs, retention, corruption, restart and crash recovery,
+# rebuild without Backup Center, plus the release gate. Evidence is kept for 90 days so drill results can be reviewed.
+on:
+  schedule: [{cron: "17 2 * * *"}]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  deployment-drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install pytest==9.2.0
+      - name: Start demo stack
+        run: |
+          sed 's|^BACKUP_ROOT=.*|BACKUP_ROOT=/tmp/bc-nightly|' .env.example > .env
+          ./infrastructure/scripts/init-storage.sh
+          ./infrastructure/demo/setup-demo.sh
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build --wait --wait-timeout 300
+      - name: Full integration suite
+        run: DEMO_STACK=1 pytest tests/integration -p no:cacheprovider --ignore=tests/integration/test_release_gate.py
+      - name: Release gate
+        run: |
+          EVIDENCE_DIR=evidence DEMO_STACK=1 pytest tests/integration/test_release_gate.py -p no:cacheprovider -x
+          python infrastructure/scripts/check_release_evidence.py evidence/release-evidence.json
+      - name: Keep the release evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: release-evidence-nightly, path: evidence/, retention-days: 90, if-no-files-found: warn}
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml logs --tail=300

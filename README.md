@@ -70,7 +70,7 @@ secrets/                 generated secrets and source credentials (not in BACKUP
 
 ## Documentation
 
-Planned reliability, recovery, and UI work: [roadmap.md](roadmap.md).
+Planned reliability, recovery, and UI work: [roadmap.md](roadmap.md). How a release is gated: [docs/RELEASING.md](docs/RELEASING.md); upgrade, restore and rollback per migration: [docs/UPGRADE_NOTES.md](docs/UPGRADE_NOTES.md).
 
 The documentation is also available as a searchable React site on GitHub Pages, including an interactive tour of the operator UI. The site source is in `site/`; pushes to `main` that change `docs/` or `site/` are deployed by `.github/workflows/pages.yml`.
 
