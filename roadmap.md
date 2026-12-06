@@ -148,15 +148,7 @@ loads, not that the whole application can be recovered. See
 
 ## P2: Expand coverage after P0 and P1
 
-### 9. PostgreSQL point-in-time recovery (optional)
-
-Evaluate base backups plus WAL archiving for sources whose RPO cannot tolerate
-daily dumps. This is a separate recovery model: plan WAL retention, timeline
-selection, a consistent base backup, storage growth, and full restore drills.
-Keep the existing logical dumps for portability. Do not market PITR until a
-drill can recover to a chosen timestamp on a fresh PostgreSQL instance.
-
-### 10. More workloads and access methods
+### 9. More workloads and access methods
 
 Choose the next database or storage provider from actual operator demand.
 Each provider needs a consistency model, credential boundary, retention and
@@ -165,7 +157,7 @@ Consider API tokens or SSO only with scoped roles, rotation, auditability, and
 tests for expired and revoked access. Avoid adding providers that can capture
 data but cannot prove a restore.
 
-### 11. Scale only when recovery requirements demand it
+### 10. Scale only when recovery requirements demand it
 
 Measure repository size, job duration, SQLite contention, and restore time
 first. If multi-host workers are needed, design shared job state and safe
