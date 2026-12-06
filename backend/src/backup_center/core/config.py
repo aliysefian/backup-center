@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     offsite_max_bps: int = Field(default=0, ge=0)  # 0 disables upload bandwidth limiting
     offsite_workers: int = Field(default=1, ge=0, le=4)  # 0 pauses cloud workers while local backups continue
     metadata_backup_dir: Path | None = None  # BC_METADATA_BACKUP_DIR: enables encrypted metadata.db backups (must be outside data_dir)
+    metadata_backup_offsite: bool = False  # also upload the (already encrypted) archives to every enabled offsite repository
     metadata_backup_keep: int = Field(default=14, ge=1, le=365)
     metadata_backup_interval_hours: int = Field(default=24, ge=1, le=720)
     config_file: Path = Path("/app/config/backup.yaml")

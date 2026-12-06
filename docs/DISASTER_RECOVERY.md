@@ -185,18 +185,20 @@ Opt-in and off by default. Mount a directory that is **not** under `data/` (idea
 | `BC_METADATA_BACKUP_DIR` | unset (disabled) | where `metadata-<UTC time>.bcmeta` and a `.json` sidecar are written; refused when it is inside the data directory |
 | `BC_METADATA_BACKUP_INTERVAL_HOURS` | `24` | the scheduler takes a new backup when the newest is older |
 | `BC_METADATA_BACKUP_KEEP` | `14` | number of archives kept |
+| `BC_METADATA_BACKUP_OFFSITE` | `false` | also upload the encrypted archives to every enabled offsite repository under `<prefix>/metadata-v1/<installation id>/`. A failed upload raises `metadata_backup_stale` |
 
 Each backup uses the SQLite online backup API (safe while the stack runs), is checked with `PRAGMA integrity_check`, and is encrypted with AES-256-GCM using the **offsite key** (`offsite_key`), so that key's escrow ([section 2](#2-secrets-to-escrow)) is also what protects these backups. If the key is unreadable the feature does nothing and the alert `metadata_backup_stale` fires; the application itself is unaffected. The same alert fires when no backup is newer than twice the interval.
 
 ```bash
 docker compose exec worker backup-center admin backup-metadata        # take one now
 docker compose exec worker backup-center admin metadata-status        # age, key readable, count
+docker compose exec worker backup-center admin restore-secrets --from /meta/secrets-20261206T031500Z.bcsec --to /app/recovery/secrets-restored
 docker compose exec worker backup-center admin restore-metadata --from /meta/metadata-20261206T031500Z.bcmeta --to /app/recovery/metadata-restored.db
 ```
 
 `restore-metadata` writes to a **new** path and never overwrites anything; it verifies the checksum from the sidecar and runs `integrity_check`. Swap the restored file in yourself (section 5.2). The sidecar lists the schema revision, row counts and the **names** (not contents) of the files in the secrets directory so a rebuild knows what to re-supply.
 
-**Not covered:** uploaded private keys and notification secrets under `data/secrets` are not in this archive. Keep the tar step below for them (or an equivalent), and keep `restic_password`, `manifest_signing_key` and `offsite_key` in your escrow. `admin rebuild-index` can rebuild only the snapshot index from signed manifests: users, sources, schedules, jobs, alerts and the audit log come back only from a metadata backup.
+**Secrets archive.** Next to each database backup the scheduler writes `secrets-<time>.bcsec`: an encrypted tar of `data/secrets` (uploaded SSH keys, notification and offsite credentials; symlinks are skipped). `restore-secrets` extracts only plain files with safe names into a **new** directory with mode 0600. Still keep `restic_password`, `manifest_signing_key` and `offsite_key` in your own escrow: they are the keys that open everything else and cannot be stored inside an archive encrypted with one of them. `admin rebuild-index` can rebuild only the snapshot index from signed manifests: users, sources, schedules, jobs, alerts and the audit log come back only from a metadata backup.
 
 ### 5.1a Manual backup (alternative)
 

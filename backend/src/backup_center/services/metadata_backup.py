@@ -11,7 +11,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
+import tarfile
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +24,9 @@ from ..core.paths import is_within
 from ..storage.s3 import CHUNK, EncryptReader, decrypt_stream
 
 AAD = "backup-center-metadata-v1"
+SECRETS_AAD = "backup-center-secrets-v1"
+SECRETS_PREFIX = "secrets-"
+SECRETS_SUFFIX = ".bcsec"
 PREFIX = "metadata-"
 SUFFIX = ".bcmeta"
 
@@ -107,9 +112,10 @@ def create(st: Settings, now: datetime | None = None) -> dict[str, Any]:
             out.flush()
             os.fsync(out.fileno())
         os.replace(cipher_tmp, final)
+        secrets_info = _archive_secrets(st, target, stamp, key)
         side = {
             "format": "bcmeta-1", "created_at": now.isoformat(), "file": final.name, "plain_sha256": reader.plain_hash.hexdigest(),
-            "plain_bytes": reader.plain_size, "cipher_sha256": reader.cipher_hash.hexdigest(), "cipher_bytes": reader.cipher_size,
+            "secrets_archive": secrets_info, "plain_bytes": reader.plain_size, "cipher_sha256": reader.cipher_hash.hexdigest(), "cipher_bytes": reader.cipher_size,
             "secret_files": sorted(p.name for p in st.secrets_dir.iterdir() if p.is_file()) if st.secrets_dir.is_dir() else [], **info,
         }
         (target / f"{final.name}.json").write_text(json.dumps(side, indent=1, sort_keys=True))
@@ -120,11 +126,97 @@ def create(st: Settings, now: datetime | None = None) -> dict[str, Any]:
             leftover.unlink(missing_ok=True)  # never leave plaintext database content behind
 
 
+def _write_encrypted(plain: Path, final: Path, key: bytes, aad: str) -> EncryptReader:
+    def chunks():  # noqa: ANN202
+        with plain.open("rb") as f:
+            while part := f.read(CHUNK):
+                yield part
+
+    reader = EncryptReader(chunks(), key, aad)
+    part_file = final.with_name(f".{final.name}.part")
+    try:
+        with part_file.open("wb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            while part := reader.read(CHUNK):
+                out.write(part)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(part_file, final)
+    finally:
+        part_file.unlink(missing_ok=True)
+    return reader
+
+
+def _archive_secrets(st: Settings, target: Path, stamp: str, key: bytes) -> dict[str, Any] | None:
+    """Encrypted tar of data/secrets (uploaded SSH keys, notification and offsite credentials): without them a rebuilt host
+    cannot reach the sources even when the metadata database is restored."""
+    root = st.data_dir / "secrets"
+    if not root.is_dir() or not any(p.is_file() for p in root.rglob("*")):
+        return None
+    fd, tar_name = tempfile.mkstemp(prefix=".secrets-", dir=target)
+    os.close(fd)
+    tar_path = Path(tar_name)
+    final = target / f"{SECRETS_PREFIX}{stamp}{SECRETS_SUFFIX}"
+    try:
+        names = []
+        with tarfile.open(tar_path, "w:gz") as tf:
+            for p in sorted(root.rglob("*")):
+                if p.is_symlink() or not p.is_file():
+                    continue  # never follow links out of the secrets directory
+                rel = p.relative_to(root).as_posix()
+                tf.add(p, arcname=rel, recursive=False)
+                names.append(rel)
+        reader = _write_encrypted(tar_path, final, key, SECRETS_AAD)
+        return {"file": final.name, "files": names, "plain_sha256": reader.plain_hash.hexdigest(), "cipher_bytes": reader.cipher_size}
+    finally:
+        tar_path.unlink(missing_ok=True)
+
+
+def restore_secrets(st: Settings, source: Path, dest_dir: Path) -> dict[str, Any]:
+    """Decrypt a secrets archive into a NEW directory (never an existing one). Only plain files with safe relative names are extracted."""
+    if dest_dir.exists():
+        raise MetadataBackupError(f"{dest_dir} already exists; restore into a new directory and move the files yourself")
+    key = _key(st)
+    fd, tar_name = tempfile.mkstemp(prefix=".secrets-restore-", dir=dest_dir.parent if dest_dir.parent.is_dir() else None)
+    os.close(fd)
+    tar_path = Path(tar_name)
+    try:
+        with source.open("rb") as body, tar_path.open("wb") as out:
+            try:
+                decrypt_stream(body, key, SECRETS_AAD, sink=out.write)
+            except Exception as e:  # noqa: BLE001
+                raise MetadataBackupError(f"cannot decrypt {source.name}: {type(e).__name__} (wrong key, or the file is corrupt)") from e
+        dest_dir.mkdir(mode=0o700)
+        count = 0
+        try:
+            with tarfile.open(tar_path, "r:gz") as tf:
+                for m in tf.getmembers():
+                    parts = Path(m.name).parts
+                    if not m.isfile() or m.name.startswith("/") or ".." in parts or not parts:
+                        raise MetadataBackupError(f"unsafe entry in archive: {m.name!r}")
+                    target = dest_dir.joinpath(*parts)
+                    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    fobj = tf.extractfile(m)
+                    assert fobj is not None
+                    fd2 = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    with os.fdopen(fd2, "wb") as w:
+                        w.write(fobj.read())
+                    count += 1
+        except Exception:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            raise
+        return {"restored_to": str(dest_dir), "files": count}
+    finally:
+        tar_path.unlink(missing_ok=True)
+
+
 def _prune(target: Path, keep: int) -> None:
     files = sorted(target.glob(f"{PREFIX}*{SUFFIX}"))
     for old in files[:-keep] if keep > 0 else []:
         old.unlink(missing_ok=True)
         Path(f"{old}.json").unlink(missing_ok=True)
+        stamp = old.name[len(PREFIX):-len(SUFFIX)]
+        (target / f"{SECRETS_PREFIX}{stamp}{SECRETS_SUFFIX}").unlink(missing_ok=True)
 
 
 def restore(st: Settings, source: Path, dest: Path) -> dict[str, Any]:
@@ -188,3 +280,35 @@ def digest(path: Path) -> str:
         while part := f.read(CHUNK):
             h.update(part)
     return h.hexdigest()
+
+
+def offsite_copy(st: Settings, side: dict[str, Any]) -> list[str]:
+    """Upload the already-encrypted archives to every enabled offsite repository under `metadata-v1/`. Returns the repositories
+    that failed (the caller alerts); one failing repository never blocks the others."""
+    from sqlalchemy import select
+
+    from ..core.db import session_scope
+    from ..models import StorageRepository
+    from ..storage.s3 import S3StorageProvider
+    from .offsite import installation_id
+
+    target = _target(st)
+    assert target is not None
+    names = [side["file"]] + ([side["secrets_archive"]["file"]] if side.get("secrets_archive") else [])
+    failed: list[str] = []
+    with session_scope() as s:
+        repos = list(s.scalars(select(StorageRepository).where(StorageRepository.enabled.is_(True))))
+        for r in repos:
+            s.expunge(r)
+    for repo in repos:
+        try:
+            provider = S3StorageProvider(repo, st)
+            prefix = f"{repo.prefix.strip('/')}/metadata-v1/{installation_id(st)}"
+            for name in names:
+                data = (target / name).read_bytes()
+                info = provider.put(f"{prefix}/{name}", data)
+                if info["bytes"] != len(data):
+                    raise MetadataBackupError(f"remote size mismatch for {name}")
+        except Exception:  # noqa: BLE001
+            failed.append(repo.name)
+    return failed

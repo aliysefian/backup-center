@@ -377,6 +377,19 @@ def restore_metadata(source: Path = typer.Option(..., "--from", help="a metadata
     typer.echo(json.dumps(res, indent=2))
 
 
+@admin_app.command("restore-secrets")
+def restore_secrets(source: Path = typer.Option(..., "--from", help="a secrets-*.bcsec file"), dest: Path = typer.Option(..., "--to", help="a NEW directory; existing ones are never touched")) -> None:
+    """Decrypt the secrets archive (uploaded SSH keys, notification and offsite credentials) into a new directory."""
+    from ..services import metadata_backup as mb
+
+    try:
+        res = mb.restore_secrets(get_settings(), source, dest)
+    except mb.MetadataBackupError as e:
+        typer.echo(f"error: {e}", err=True)
+        raise typer.Exit(1) from e
+    typer.echo(json.dumps(res, indent=2))
+
+
 @admin_app.command("metadata-status")
 def metadata_status() -> None:
     """Show metadata backup age and escrow readiness."""

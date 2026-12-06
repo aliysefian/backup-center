@@ -208,6 +208,8 @@ class Scheduler:
             if mb.due(st):
                 side = mb.create(st)
                 log.info("metadata backup %s (%d bytes)", side["file"], side["cipher_bytes"])
+                if st.metadata_backup_offsite and (failed := mb.offsite_copy(st, side)):
+                    raise RuntimeError(f"offsite copy of the metadata backup failed for: {', '.join(failed)}")
             state = mb.status(st)
             stale = not state["key_readable"] or state["age_hours"] is None or state["age_hours"] > 2 * st.metadata_backup_interval_hours
             reason = "the encryption key is not readable" if not state["key_readable"] else "no recent backup exists"

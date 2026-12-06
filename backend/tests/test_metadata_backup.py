@@ -117,3 +117,83 @@ def test_scheduler_maintenance_takes_backup_once_per_interval(enabled, source, t
     sch.maintenance()
     sch.maintenance()  # not due again within the interval
     assert len(list((tmp_path / "meta-backups").glob("*.bcmeta"))) == 1
+
+
+def _seed_secrets(env):
+    d = env.data_dir / "secrets" / "prod-test"
+    d.mkdir(parents=True)
+    (d / "id_ed25519").write_text("PRIVATE KEY MATERIAL")
+    (env.data_dir / "secrets" / "_notify").mkdir()
+    (env.data_dir / "secrets" / "_notify" / "smtp").write_text("hunter2")
+    (env.data_dir / "secrets" / "link").symlink_to("/etc/passwd")  # must never be followed
+
+
+def test_secrets_archive_round_trip_without_plaintext(enabled, source, tmp_path):
+    _seed_secrets(enabled)
+    side = mb.create(enabled)
+    info = side["secrets_archive"]
+    assert sorted(info["files"]) == ["_notify/smtp", "prod-test/id_ed25519"]
+    archive = tmp_path / "meta-backups" / info["file"]
+    assert b"PRIVATE KEY MATERIAL" not in archive.read_bytes()
+    assert b"PRIVATE KEY MATERIAL" not in (tmp_path / "meta-backups" / f"{side['file']}.json").read_bytes()  # sidecar lists names only
+    out = tmp_path / "restored-secrets"
+    assert mb.restore_secrets(enabled, archive, out)["files"] == 2
+    assert (out / "prod-test" / "id_ed25519").read_text() == "PRIVATE KEY MATERIAL"
+    assert oct((out / "prod-test" / "id_ed25519").stat().st_mode & 0o777) == "0o600"
+    assert not (out / "link").exists()
+    with pytest.raises(mb.MetadataBackupError, match="already exists"):
+        mb.restore_secrets(enabled, archive, out)
+    assert not list((tmp_path / "meta-backups").glob(".*"))  # no temp leftovers
+
+
+def test_secrets_archive_rejects_path_traversal(enabled, tmp_path):
+    import io
+    import tarfile
+
+    from backup_center.services.metadata_backup import SECRETS_AAD, _key, _write_encrypted
+
+    tar_path = tmp_path / "evil.tgz"
+    with tarfile.open(tar_path, "w:gz") as tf:
+        info = tarfile.TarInfo("../escape")
+        info.size = 1
+        tf.addfile(info, io.BytesIO(b"x"))
+    evil = tmp_path / "evil.bcsec"
+    _write_encrypted(tar_path, evil, _key(enabled), SECRETS_AAD)
+    with pytest.raises(mb.MetadataBackupError, match="unsafe entry"):
+        mb.restore_secrets(enabled, evil, tmp_path / "out")
+    assert not (tmp_path / "out").exists() and not (tmp_path / "escape").exists()
+
+
+def test_old_archives_pruned_with_their_secrets(enabled, source, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    _seed_secrets(enabled)
+    monkeypatch.setenv("BC_METADATA_BACKUP_KEEP", "1")
+    config.reset_settings_cache()
+    st = config.get_settings()
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    for i in range(3):
+        mb.create(st, now=base + timedelta(days=i))
+    assert len(list((tmp_path / "meta-backups").glob("secrets-*.bcsec"))) == 1
+
+
+def test_offsite_copy_uploads_encrypted_archives(enabled, source, tmp_path, monkeypatch):
+    import boto3
+    from moto import mock_aws
+
+    from backup_center.models import StorageRepository
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "k")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s")
+    _seed_secrets(enabled)
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="meta-offsite")
+        with session_scope() as s:
+            s.add(StorageRepository(name="o1", provider="aws", bucket="meta-offsite", region="us-east-1", enabled=True))
+        side = mb.create(enabled)
+        assert mb.offsite_copy(enabled, side) == []
+        keys = [o["Key"] for o in boto3.client("s3", region_name="us-east-1").list_objects_v2(Bucket="meta-offsite")["Contents"]]
+        assert len(keys) == 2 and all("/metadata-v1/" in k for k in keys)
+        with session_scope() as s:
+            s.add(StorageRepository(name="broken", provider="aws", bucket="does-not-exist", region="us-east-1", enabled=True))
+        assert mb.offsite_copy(enabled, side) == ["broken"]  # one failing repository is reported, the other still succeeded
