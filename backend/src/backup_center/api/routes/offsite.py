@@ -82,6 +82,14 @@ class RepositoryInput(BaseModel):
 class RepositoryPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = None
+    bucket: str | None = Field(default=None, min_length=3, max_length=255, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]+[a-zA-Z0-9]$")
+    endpoint: str | None = None
+    region: str | None = Field(default=None, min_length=1, max_length=120)
+    prefix: str | None = None
+    addressing_style: Literal["auto", "path", "virtual"] | None = None
+    storage_class: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z0-9_]*$")
+    server_side_encryption: Literal["AES256", "aws:kms", ""] | None = None
+    kms_key_id: str | None = Field(default=None, max_length=512)
     enabled: bool | None = None
     assignments: dict[str, list[str]] | None = None
     require_immutability: bool | None = None
@@ -171,12 +179,44 @@ def add_repository(body: RepositoryInput, request: Request, s: DB, p: auth.Admin
     return _view(repo)
 
 
+# Where recovery points live; changing these once data was uploaded would orphan them.
+LOCATION_FIELDS = ("bucket", "endpoint", "prefix")
+
+
+def _holds_data(s: Session, repo_id: str) -> bool:
+    return bool(s.scalar(select(func.count()).select_from(RemoteRecoveryPoint).where(RemoteRecoveryPoint.repository_id == repo_id))
+                or s.scalar(select(func.count()).select_from(ReplicationJob).where(ReplicationJob.repository_id == repo_id, ReplicationJob.bytes_done > 0)))
+
+
 @router.patch("/repositories/{repo_id}")
 def edit_repository(repo_id: str, body: RepositoryPatch, request: Request, s: DB, p: auth.Admin) -> dict:
     repo = s.get(StorageRepository, repo_id)
     if not repo:
         raise HTTPException(404, "repository not found")
     changes = body.model_dump(exclude_unset=True)
+    moved = [f for f in LOCATION_FIELDS if f in changes and changes[f] != getattr(repo, f)]
+    if moved and _holds_data(s, repo.id):
+        raise HTTPException(409, f"{', '.join(moved)} cannot change: this repository already holds uploaded recovery points. Add a new repository instead")
+    if changes.get("endpoint") and repo.provider != "aws":
+        try:
+            endpoint_url(changes["endpoint"], get_settings().s3_allowed_endpoints)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+    if repo.provider == "aws" and changes.get("endpoint"):
+        raise HTTPException(422, "AWS does not allow an endpoint override")
+    if "prefix" in changes and (not changes["prefix"] or not re.fullmatch(r"[A-Za-z0-9_./-]{1,200}", changes["prefix"])
+                                or any(x in ("", ".", "..") for x in changes["prefix"].strip("/").split("/"))):
+        raise HTTPException(422, "invalid object prefix")
+    if "prefix" in changes:
+        changes["prefix"] = changes["prefix"].strip("/")
+    if changes.get("server_side_encryption") == "":
+        changes["server_side_encryption"] = None
+    sse = changes["server_side_encryption"] if "server_side_encryption" in changes else repo.server_side_encryption
+    kms = changes["kms_key_id"] if "kms_key_id" in changes else repo.kms_key_id
+    if kms and sse != "aws:kms":
+        raise HTTPException(422, "KMS key ID requires aws:kms server-side encryption")
+    if repo.provider != "aws" and (sse == "aws:kms" or kms):
+        raise HTTPException(422, "AWS KMS is only available in the AWS profile")
     if "assignments" in changes:
         _validate_assignments(s, changes["assignments"] or {})
     if changes.get("enabled") and not (changes.get("assignments", repo.assignments) or {}):
@@ -191,10 +231,37 @@ def edit_repository(repo_id: str, body: RepositoryPatch, request: Request, s: DB
     for field, value in changes.items():
         if field == "replication_time_utc":
             repo.replication_time_utc = value or None
+        elif field in ("storage_class", "server_side_encryption", "kms_key_id"):
+            setattr(repo, field, value or None)
         elif value is not None:
             setattr(repo, field, value)
+    if moved or "region" in changes:
+        repo.capabilities, repo.last_checked_at = {}, None  # a different target: the old test result no longer applies
     auth.audit(s, p.name, "offsite.repository.update", repo.id, {"fields": sorted(changes), "credentials_changed": bool(access)}, auth.client_ip(request))
     return _view(repo)
+
+
+@router.delete("/repositories/{repo_id}", status_code=204)
+def delete_repository(repo_id: str, request: Request, s: DB, p: auth.Admin) -> None:
+    repo = s.get(StorageRepository, repo_id)
+    if not repo:
+        raise HTTPException(404, "repository not found")
+    if _holds_data(s, repo.id):
+        raise HTTPException(409, "this repository holds uploaded recovery points; disable it instead of deleting it")
+    busy = s.scalar(select(func.count()).select_from(ReplicationJob).where(ReplicationJob.repository_id == repo.id, ReplicationJob.state == "UPLOADING"))
+    if busy:
+        raise HTTPException(409, "a transfer is running; disable the repository and try again when it ends")
+    for model in (ReplicationJob, CloudRecoveryJob, RemoteRecoveryPoint):
+        for row in s.scalars(select(model).where(model.repository_id == repo.id)):
+            s.delete(row)
+    if repo.credentials_path:
+        try:
+            os.unlink(repo.credentials_path)
+        except OSError:
+            pass
+    name = repo.name
+    s.delete(repo)
+    auth.audit(s, p.name, "offsite.repository.delete", repo_id, {"name": name}, auth.client_ip(request))
 
 
 @router.post("/repositories/{repo_id}/test")

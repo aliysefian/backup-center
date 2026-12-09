@@ -376,3 +376,32 @@ def test_periodic_remote_checks_are_durable_and_not_duplicated(env, source):
         checks = s.scalars(select(CloudRecoveryJob).where(CloudRecoveryJob.repository_id == repo_id)).all()
         assert {j.kind for j in checks} == {"VERIFY", "RECOVER"}
         assert len(checks) == 2
+
+
+def test_edit_connection_and_delete_repository(env):
+    from fastapi import HTTPException
+
+    from backup_center.api.routes.offsite import RepositoryPatch, delete_repository, edit_repository
+
+    class P:
+        name = "admin"
+
+    class R:
+        client = None
+        headers: dict = {}
+
+    with session_scope() as s:
+        repo = StorageRepository(name="edit-me", provider="s3", bucket="old-bucket", endpoint="https://x.example", region="bad region", prefix="backup-center")
+        s.add(repo)
+        s.flush()
+        rid = repo.id
+        edit_repository(rid, RepositoryPatch(region="default", bucket="new-bucket"), R(), s, P())
+        assert (repo.region, repo.bucket) == ("default", "new-bucket")
+        s.add(ReplicationJob(repository_id=rid, snapshot_id="s", bytes_done=5))
+        s.flush()
+        with pytest.raises(HTTPException) as e:
+            edit_repository(rid, RepositoryPatch(bucket="other-bucket"), R(), s, P())
+        assert e.value.status_code == 409
+        with pytest.raises(HTTPException) as e:
+            delete_repository(rid, R(), s, P())
+        assert e.value.status_code == 409
