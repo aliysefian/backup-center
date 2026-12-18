@@ -14,6 +14,7 @@ from ...core.db import get_session
 from ...models import InfraDiscoveryRun, InfraResource, InfraServer, Job, Source
 from ...schemas.api import JobOut
 from ...security import auth
+from ...services import coverage as covsvc
 from ...services import infrastructure as infra
 from ...services import jobs as jobsvc
 
@@ -124,6 +125,27 @@ def runs(server_id: str, s: DB, p: auth.Viewer, limit: int = 20) -> dict[str, An
 def tree(server_id: str, s: DB, p: auth.Viewer, include_missing: bool = True) -> dict[str, Any]:
     _server(s, server_id)
     return infra.tree(s, server_id, include_missing=include_missing)
+
+
+@router.get("/servers/{server_id}/coverage")
+def coverage(server_id: str, s: DB, p: auth.Viewer) -> dict[str, Any]:
+    """Per-resource backup coverage computed from the real source configuration (never from names)."""
+    _server(s, server_id)
+    return covsvc.evaluate(s, server_id)
+
+
+@router.get("/summary")
+def summary(s: DB, p: auth.Viewer) -> dict[str, Any]:
+    """Totals over all registered servers (what the Infrastructure dashboard shows)."""
+    servers = list(s.scalars(select(InfraServer)))
+    per: list[dict[str, Any]] = [covsvc.evaluate(s, x.id)["summary"] | {"name": x.name, "last_discovery_at": x.last_discovery_at, "last_discovery_status": x.last_discovery_status} for x in servers]
+    keys = ("compose_projects", "postgres_instances", "databases", "protected_databases", "unprotected_databases", "excluded_databases", "partially_protected_projects", "stale_backups", "restore_verified_backups")
+    total: dict[str, Any] = {k: sum(int(x[k]) for x in per) for k in keys}
+    total["registered_servers"] = len(servers)
+    total["failed_sources"] = sorted({sid for x in per for sid in x["failed_sources"]})
+    denom = total["databases"] - total["excluded_databases"]
+    total["database_coverage_percent"] = round(100 * total["protected_databases"] / denom, 1) if denom > 0 else None
+    return {"totals": total, "servers": per, "definition": "coverage % = protected / (all - excluded - not applicable); intentionally excluded resources are not failures"}
 
 
 @router.patch("/resources/{resource_id}")

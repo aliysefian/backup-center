@@ -14,6 +14,7 @@ from ...models import Job, Snapshot, Source
 from ...providers.ssh.client import scan_host_key
 from ...schemas.api import JobOut, SourceIn, SourceOut
 from ...security import auth
+from ...services import coverage as coveragesvc
 from ...services import jobs as jobsvc
 from ...services import setup_check as setupsvc
 from ...services import sources as srcsvc
@@ -76,10 +77,12 @@ def list_sources(s: DB, p: auth.Viewer) -> list[SourceOut]:
 
 
 @router.post("/sources", response_model=SourceOut, status_code=201)
-def create_source(body: SourceIn, request: Request, s: DB, p: auth.Admin) -> SourceOut:
+def create_source(body: SourceIn, request: Request, s: DB, p: auth.Admin, allow_duplicate: bool = False) -> SourceOut:
     cfg = _build(body, None, None)
     if s.get(Source, cfg.id):
         raise HTTPException(409, "source id already exists")
+    if not allow_duplicate and (dups := coveragesvc.find_duplicates(s, cfg)):
+        raise HTTPException(409, f"another PostgreSQL logical source already backs up the same database(s) of this instance: {dups[0]['name']} ({', '.join(dups[0]['databases']) or 'auto-include'}); remove them from one source or repeat with allow_duplicate=true")
     src, _ = srcsvc.upsert_source(s, cfg, p.name)
     auth.audit(s, p.name, "source.create", cfg.id, {"revision": 1}, auth.client_ip(request))
     s.flush()
