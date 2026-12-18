@@ -141,8 +141,8 @@ def _sensitive_paths(snap: Snapshot) -> set[str]:
     try:
         data, _ok = snapsvc.load_manifest(get_settings(), snap)
     except FileNotFoundError:
-        return {"gitlab/gitlab-config.tar", "gitlab/container-inspect.json", "gitlab/host-files.tar"}  # fail closed
-    return {f"gitlab/{a['name']}" for a in data.get("artifacts", []) if a.get("sensitive")}
+        return {"gitlab/gitlab-config.tar", "gitlab/container-inspect.json", "gitlab/host-files.tar", "compose/compose-files.tar"}  # fail closed
+    return {a.get("path") or f"gitlab/{a['name']}" for a in data.get("artifacts", []) if a.get("sensitive")}
 
 
 @router.get("/snapshots/{snap_id}/download")

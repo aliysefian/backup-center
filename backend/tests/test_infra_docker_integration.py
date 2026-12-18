@@ -25,6 +25,9 @@ REDIS = os.environ.get("BC_DOCKER_TEST_IMAGE", "redis:7-alpine")
 class LocalSSH:
     should_cancel = None
 
+    def check_connection(self):
+        return None
+
     def exec(self, argv, *, stdin=None, timeout=120, check=True, **kw):
         res = run(list(argv), input_data=stdin, timeout=timeout)
         if check and not res.ok:
@@ -146,3 +149,59 @@ def test_probe_finds_client_tools_and_readiness(env, stack):
     assert {"pg_dump", "pg_restore", "psql", "pg_dumpall"} <= set(p["tools"]) and p["ready"] is True
     assert shlex.quote(p["tools"]["pg_dump"]) and "16" in p["tools"]["pg_dump"]
     assert Path(".").exists()
+
+
+def test_compose_configuration_backup_captures_listed_files_and_sanitised_metadata(env, stack, tmp_path, monkeypatch):
+    """Real Compose project: only the listed files are archived, metadata has image digests and variable NAMES, never values or secrets."""
+    import json
+    import tarfile
+
+    from sqlalchemy import select
+
+    from backup_center.core import config
+    from backup_center.core.config import SourceConfig, get_settings
+    from backup_center.models import Snapshot
+    from backup_center.providers.application import runner as app_runner
+    from backup_center.services import jobs as jobsvc
+    from backup_center.services.sources import upsert_source
+    from backup_center.verification import manifest as mf
+    from backup_center.worker.context import JobContext
+
+    monkeypatch.setenv("BC_STORAGE_MODE", "filesystem")
+    config.reset_settings_cache()
+    (stack["a"] / ".env").write_text("SECRET_TOKEN=do-not-leak-1234\n")
+    (stack["a"] / "unlisted-secret.txt").write_text("never-captured")
+    monkeypatch.setattr(app_runner, "SSHClient", lambda ssh_cfg, should_cancel=None: LocalSSH())
+
+    def local_pull(ssh, remote_dir, names, dest, **kw):
+        dest.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            subprocess.run(["cp", str(Path(remote_dir) / n), str(dest / n)], check=True)  # noqa: S603, S607
+
+    monkeypatch.setattr(app_runner.rsync, "pull_files", local_pull)
+    files = [str(stack["a"] / "compose.yml"), str(stack["a"] / "prod.override.yaml")]
+    cfg = SourceConfig.model_validate({
+        "id": "cc", "name": "cc", "ssh": {"host": "localhost", "username": "ali", "private_key_path": "/tmp/k", "known_hosts_path": "/tmp/kh", "remote_tmp_dir": str(tmp_path)},  # noqa: S108
+        "application": {"type": "compose_config", "project": stack["pa"], "config_files": files, "env_files": [str(stack["a"] / ".env")]},
+    })
+    with session_scope() as s:
+        upsert_source(s, cfg, "t")
+        jid = jobsvc.enqueue(s, "cc").id
+    jobsvc.claim_next("w")
+    final = app_runner.execute_application_backup(JobContext(jid, "w", get_settings(), cfg, 1))
+    assert final in ("COMPLETED", "COMPLETED_WITH_WARNINGS")
+    with session_scope() as s:
+        snap = s.scalar(select(Snapshot).where(Snapshot.job_id == jid))
+        d = get_settings().verified_dir / snap.verified_path
+    data, ok = mf.load_and_verify(d)
+    assert ok and data["provider"] == "compose_config" and data["compose"]["project"] == stack["pa"]
+    assert {a["name"]: a["sensitive"] for a in data["artifacts"]} == {"compose-files.tar": True, "deployment-metadata.json": False}
+    payload = d / "compose"
+    with tarfile.open(payload / "compose-files.tar") as tf:
+        names = sorted(m.name for m in tf.getmembers())
+    assert names == sorted(f.lstrip("/") for f in [*files, str(stack["a"] / ".env")]) and not any("unlisted" in n for n in names)  # the project directory is NOT copied wholesale
+    meta = json.loads((payload / "deployment-metadata.json").read_text())
+    svc = {x["name"]: x for x in meta["services"]}
+    assert set(svc) == {"postgres", "web"} and svc["postgres"]["digests"] is not None and "POSTGRES_PASSWORD" in svc["postgres"]["env_variable_names"]
+    blob = json.dumps(meta)
+    assert "s3cr3t-pass" not in blob and "do-not-leak" not in blob  # variable names yes, values never

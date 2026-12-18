@@ -35,3 +35,7 @@ def _load_builtin() -> None:
         from .postgresql.provider import PostgresLogicalProvider
 
         register("postgresql_logical", PostgresLogicalProvider)
+    if "compose_config" not in _PROVIDERS:
+        from .compose.provider import ComposeConfigProvider
+
+        register("compose_config", ComposeConfigProvider)
