@@ -145,6 +145,78 @@ def _pg_discovery(ctx: JobContext, ssh: SSHClient) -> str:
     return "COMPLETED"
 
 
+def _pg_restore_verification(ctx: JobContext) -> str:
+    """Level 4: restore each database dump into the isolated `restore-db` service (no route out, temporary database, always dropped) with
+    `pg_restore --exit-on-error`. Verifies the databases only: roles, ownership and permissions (global objects) are NOT restored here, and the
+    result is never reported as an instance restore."""
+    from ..core.config import DatabaseConfig
+    from ..models import Job as JobRow
+    from ..monitoring import notify
+    from ..providers.application.postgresql import sql as pgsql
+    from ..recovery.restore_test import RestoreTestFailed, restore_db_ready
+
+    app = ctx.cfg.application
+    assert app is not None and app.type == "postgresql_logical"
+    with session_scope() as s:
+        job = s.get(JobRow, ctx.job_id)
+        assert job
+        params = dict(job.params)
+    snap = _snapshot(Job(params=params))
+    manifest, sig_ok = snapsvc.load_manifest(ctx.settings, snap)
+    if not sig_ok:
+        raise IntegrityFailure("manifest signature invalid", "manifest_tampered")
+    ok, detail = restore_db_ready(ctx.settings)
+    if not ok:
+        raise PermanentFailure(f"the isolated restore database is not reachable ({detail}); restore verification was NOT performed", "restore_db_unreachable")
+    wanted = set(params.get("databases") or [])
+    dbs = [d for d in manifest.get("databases", []) if d.get("state") == "backed_up" and (not wanted or d["name"] in wanted)]
+    if not dbs:
+        raise PermanentFailure("no database artifact matches the request", "empty_selection")
+    results: list[dict] = []
+    failures: list[str] = []
+    with snapsvc.materialize(ctx.settings, snap, ["postgresql"], ctx.should_cancel) as base:
+        for i, d in enumerate(dbs, 1):
+            ctx.check_cancel()
+            dump = base / "postgresql" / d["artifact"]
+            if sha256_file(dump) != d["sha256"]:
+                failures.append(f"{d['name']}: checksum mismatch")
+                results.append({"database": d["name"], "status": "failed", "error": "checksum mismatch"})
+                continue
+            try:
+                meta = list_archive(dump)
+                dbcfg = DatabaseConfig(name=f"db{i:03d}", required_extensions=[e for e in app.expected_extensions.get(d["name"], [])])
+                res = run_restore_test(ctx.settings, ctx.job_id, dbcfg, dump, meta, {}, should_cancel=ctx.should_cancel, log=ctx.log)
+                res["database"] = d["name"]
+                results.append(res)
+            except RestoreTestFailed as e:
+                results.append({**e.result, "database": d["name"]})
+                failures.append(f"{d['name']}: {e}")
+            except Exception as e:  # noqa: BLE001
+                results.append({"database": d["name"], "status": "failed", "error": str(e)[:300]})
+                failures.append(f"{d['name']}: {e}")
+    all_dbs = [d for d in manifest.get("databases", []) if d.get("state") == "backed_up"]
+    complete = not failures and len(dbs) == len(all_dbs)
+    status = "failed" if failures else "passed"
+    duration = round(sum(float(r.get("restore_duration_s") or 0) for r in results), 1)
+    report = {"results": results, "scope": "databases", "restored_databases": [r["database"] for r in results if r.get("status") == "passed"], "global_objects_restored": False, "duration_s": duration,
+              "note": "Databases were restored into an isolated PostgreSQL. Roles, ownership and permissions (global objects) were not part of this verification.", "complete": complete}  # fmt: skip
+    with session_scope() as s:
+        s.add(Verification(snapshot_id=snap.id, source_id=snap.source_id, job_id=ctx.job_id, kind="app_restore_test", status=status, finished_at=utcnow(), details=report))
+        sn = s.get(Snapshot, snap.id)
+        if sn:
+            if failures:
+                sn.verification_class = "VERIFICATION_FAILED"
+            elif complete:
+                sn.verification_class = "RESTORE_VERIFIED"
+            sn.verification = {**sn.verification, "restore_test_status": status if (failures or complete) else "partial", "last_restore_test_at": utcnow().isoformat(), "last_restore_test_status": status, "restore_scope": "databases", "restored_databases": report["restored_databases"]}  # fmt: skip
+    ctx.put(result=report, restore_status=status)
+    if failures:
+        notify.notify("app_restore_verification_failed", f"Restore verification failed: {ctx.cfg.name}", "; ".join(failures)[:600], source_id=snap.source_id, dedup_key=f"app_restore_verification_failed:{snap.id}")
+        raise IntegrityFailure("restore verification failed: " + " | ".join(failures), "restore_failed")
+    _ = pgsql
+    return "COMPLETED"
+
+
 def run_app_restore_test(ctx: JobContext) -> str:
     """Level 3 for application sources: restore into an isolated GitLab on the configured restore host and validate it."""
     from ..models import Source
@@ -155,6 +227,8 @@ def run_app_restore_test(ctx: JobContext) -> str:
     from ..core.config import GitLabConfig
 
     app = ctx.cfg.application
+    if app is not None and app.type == "postgresql_logical":
+        return _pg_restore_verification(ctx)
     if not isinstance(app, GitLabConfig) or app.restore_verification is None:
         raise PermanentFailure("restore verification is not configured for this source", "not_configured")
     rv = app.restore_verification

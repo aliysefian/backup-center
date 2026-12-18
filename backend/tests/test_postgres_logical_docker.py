@@ -358,3 +358,112 @@ def test_database_discovery_confirms_the_instance_and_flags_unprotected_database
         kinds.run_app_discovery(JobContext(jid, "w", get_settings(), bad, 1))
     with session_scope() as s:
         assert s.scalars(select(InfraResource).where(InfraResource.key == "pg/other/db/1")).first() is None
+
+
+@pytest.fixture()
+def restore_db(pgx, tmp_path, monkeypatch):
+    """A disposable PostgreSQL standing in for the isolated `restore-db` Compose service (127.0.0.1 only, removed afterwards)."""
+    from backup_center.core import config
+
+    name = f"bcit-rdb-{uuid.uuid4().hex[:6]}"
+    docker("run", "-d", "--name", name, "-e", "POSTGRES_USER=restore_admin", "-e", "POSTGRES_PASSWORD=rdb-pw", "-p", "127.0.0.1::5432", PG)
+    try:
+        for _ in range(60):
+            if subprocess.run(["docker", "exec", name, "pg_isready", "-U", "restore_admin"], capture_output=True).returncode == 0:  # noqa: S603, S607
+                break
+            time.sleep(1)
+        time.sleep(2)
+        port = docker("port", name, "5432/tcp").strip().split(":")[-1]
+        pwf = tmp_path / "rdb_pw"
+        pwf.write_text("rdb-pw")
+        monkeypatch.setenv("BC_RESTORE_DB_HOST", "127.0.0.1")
+        monkeypatch.setenv("BC_RESTORE_DB_PORT", port)
+        monkeypatch.setenv("BC_RESTORE_DB_PASSWORD_FILE", str(pwf))
+        config.reset_settings_cache()
+        yield name
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)  # noqa: S603, S607
+
+
+def _backup(pgx, **app):
+    cfg = pgx["make"](**app)
+    ctx = claim(cfg)
+    app_runner.execute_application_backup(ctx)
+    with session_scope() as s:
+        jobsvc.transition(s, s.get(__import__("backup_center.models", fromlist=["Job"]).Job, ctx.job_id), "COMPLETED", "done")
+        return cfg, s.scalar(select(Snapshot.id).where(Snapshot.job_id == ctx.job_id))
+
+
+def test_isolated_restore_verification_marks_restore_verified_but_not_globals(pgx, pgc, restore_db):
+    from backup_center.core.config import get_settings
+    from backup_center.models import Verification
+    from backup_center.worker import kinds
+
+    cfg, sid = _backup(pgx, databases=["sport_db", "app_two", WEIRD])
+    with session_scope() as s:
+        jid = jobsvc.enqueue(s, cfg.id, kind="app_restore_test", params={"snapshot_id": sid}).id
+    jobsvc.claim_next("w")
+    assert kinds.run_app_restore_test(JobContext(jid, "w", get_settings(), cfg, 1)) == "COMPLETED"
+    with session_scope() as s:
+        snap = s.get(Snapshot, sid)
+        assert snap.verification_class == "RESTORE_VERIFIED" and snap.verification["restore_scope"] == "databases"
+        v = s.scalars(select(Verification).where(Verification.snapshot_id == sid, Verification.kind == "app_restore_test")).one()
+        assert v.status == "passed" and v.details["global_objects_restored"] is False and v.details["complete"] is True
+        assert sorted(v.details["restored_databases"]) == sorted(["sport_db", "app_two", WEIRD]) and "Roles, ownership" in v.details["note"]
+        r = next(x for x in v.details["results"] if x["database"] == "sport_db")
+        assert r["status"] == "passed" and r["table_count"] >= 4
+    # nothing is left behind in the isolated instance: the temporary databases were dropped
+    assert psql_as(restore_db, "SELECT count(*) FROM pg_database WHERE datname LIKE 'rt_%'").strip() == "0"
+    # the readiness report says what is and is not proven
+    from backup_center.services import application as appsvc
+
+    with session_scope() as s:
+        rep = appsvc.recovery_readiness(s, get_settings(), s.get(Snapshot, sid))
+    names = {c["name"]: c for c in rep["checks"]}
+    assert names["restore verification (level 4)"]["ok"] is True and names["point-in-time recovery"]["ok"] is False
+    assert any("globals.sql" in c for step in rep["instructions"] for c in step["commands"]) and any("pg_restore" in c for step in rep["instructions"] for c in step["commands"])
+
+
+def psql_as(container: str, sql: str) -> str:
+    return docker("exec", container, "psql", "-U", "restore_admin", "-d", "postgres", "-X", "-A", "-t", "-c", sql)
+
+
+def test_a_corrupt_dump_fails_restore_verification_and_is_recorded(pgx, pgc, restore_db):
+    from backup_center.core.config import get_settings
+    from backup_center.worker import kinds
+
+    cfg, sid = _backup(pgx, databases=["app_two"])
+    with session_scope() as s:
+        snap = s.get(Snapshot, sid)
+        d = snapshot_dir(snap) / "postgresql"
+    dump = next(d.glob("*.dump"))
+    dump.write_bytes(dump.read_bytes()[: dump.stat().st_size // 2])  # tampered / truncated artifact in storage
+    with session_scope() as s:
+        jid = jobsvc.enqueue(s, cfg.id, kind="app_restore_test", params={"snapshot_id": sid}).id
+    jobsvc.claim_next("w")
+    from backup_center.backup.pipeline import IntegrityFailure
+
+    with pytest.raises(IntegrityFailure) as e:
+        kinds.run_app_restore_test(JobContext(jid, "w", get_settings(), cfg, 1))
+    assert e.value.code == "restore_failed" and "checksum mismatch" in str(e.value)
+    with session_scope() as s:
+        assert s.get(Snapshot, sid).verification_class == "VERIFICATION_FAILED"
+
+
+def test_restore_verification_without_the_isolated_instance_says_it_was_not_performed(pgx, pgc, monkeypatch):
+    from backup_center.core import config
+    from backup_center.core.config import get_settings
+    from backup_center.worker import kinds
+
+    monkeypatch.setenv("BC_RESTORE_DB_HOST", "127.0.0.1")
+    monkeypatch.setenv("BC_RESTORE_DB_PORT", "1")  # nothing listens
+    config.reset_settings_cache()
+    cfg, sid = _backup(pgx, databases=["app_two"])
+    with session_scope() as s:
+        jid = jobsvc.enqueue(s, cfg.id, kind="app_restore_test", params={"snapshot_id": sid}).id
+    jobsvc.claim_next("w")
+    with pytest.raises(PermanentFailure) as e:
+        kinds.run_app_restore_test(JobContext(jid, "w", get_settings(), cfg, 1))
+    assert e.value.code == "restore_db_unreachable" and "NOT performed" in str(e.value)
+    with session_scope() as s:
+        assert s.get(Snapshot, sid).verification_class == "STRUCTURE_VERIFIED"  # unchanged: nothing was claimed
