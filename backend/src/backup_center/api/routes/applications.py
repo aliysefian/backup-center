@@ -63,7 +63,7 @@ def restore_test(snap_id: str, request: Request, s: DB, p: auth.Admin) -> Job:
         raise HTTPException(404, "snapshot not found")
     src = s.get(Source, snap.source_id)
     cfg = SourceConfig.from_stored(src.config) if src else None
-    if cfg is None or cfg.application is None or cfg.application.restore_verification is None:
+    if cfg is None or cfg.application is None or getattr(cfg.application, "restore_verification", None) is None:
         raise HTTPException(409, "restore verification is not configured for this source (application.restore_verification); it is optional and has not been performed")
     if not snap.application:
         raise HTTPException(409, "this snapshot is not an application-aware backup")

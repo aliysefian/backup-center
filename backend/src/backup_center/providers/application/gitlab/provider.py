@@ -56,6 +56,26 @@ class GitLabBackupFailed(StageError):
 
 
 class GitLabProvider(ApplicationBackupProvider):
+    subdir = "gitlab"
+    display_name = "GitLab"
+
+    def own_name(self, execution_id: str) -> str | None:
+        return backup_name(execution_id)
+
+    def tidy_remote(self, ctx: ProviderContext) -> None:
+        """Remove this execution's private directory once nothing of it is running (the archive in GitLab's own directory is kept)."""
+        rem = ctx.store.get()["remote"]
+        name = rem.get("name")
+        if not name or not rem.get("remote_dir"):
+            return
+        if remote.probe(ctx.ssh, rem["remote_dir"], name)["state"] in ("running",):
+            return
+        cid = remote.resolve_container(ctx.ssh, ctx.app)
+        if remote.container_runs(ctx.ssh, cid, name):
+            return
+        self._remove_remote(ctx.ssh, ctx.app, cid, rem["remote_dir"], name)
+        ctx.store.mark(ctx.store.get()["status"], remote_cleaned=True)
+
     capabilities = ProviderCapabilities(
         key="gitlab", display_name="GitLab", config_model=GitLabConfig, deployment_types=("docker", "docker-compose"),
         consistency_classes=(ConsistencyClass.APPLICATION_NATIVE, ConsistencyClass.APPLICATION_QUIESCED),
@@ -78,7 +98,7 @@ class GitLabProvider(ApplicationBackupProvider):
     # ------------------------------------------------------------------------------------------------ preflight
     def preflight(self, ssh: SSHClient, cfg: SourceConfig, settings: Settings, *, own_name: str | None = None, resuming: bool = False) -> list[Check]:
         app = cfg.application
-        assert app is not None
+        assert isinstance(app, GitLabConfig)
         out: list[Check] = []
         for t in ("docker", "flock", "setsid", "nohup", "sha256sum", "rsync", "tar", "df"):
             r = ssh.exec_shell(f"command -v {t}", check=False, timeout=30)
@@ -129,7 +149,7 @@ class GitLabProvider(ApplicationBackupProvider):
 
     def _active_and_space(self, ssh: SSHClient, cfg: SourceConfig, cid: str, own_name: str | None) -> list[Check]:
         app = cfg.application
-        assert app is not None
+        assert isinstance(app, GitLabConfig)
         out: list[Check] = []
         try:
             active = [ln for ln in remote.container_runs(ssh, cid) if not (own_name and own_name in ln)]
@@ -560,8 +580,16 @@ class GitLabProvider(ApplicationBackupProvider):
         for d in deps:
             if d["id"] in app.acknowledged_dependencies:
                 d["acknowledged"] = True
+        facts = (info.get("verification") or {}).get("facts") or {}
+        binfo = facts.get("backup_information") or {}
+        rec = {**rec, "backup_version": binfo.get("gitlab_version"), "backup_created_at": binfo.get("backup_created_at")}
         return {
             "application": rec,
+            "manifest_extra": {
+                "configuration_coverage": facts.get("configuration_coverage") or {},
+                "recovery_inventory": {"before": info.get("inventory_before") or {}, "after": info.get("inventory_after") or {}},
+                "skipped_components": list(app.skip),
+            },
             "consistency_class": (ConsistencyClass.APPLICATION_QUIESCED if (app.consistency == "quiesce_workers" and quiesced) else ConsistencyClass.APPLICATION_NATIVE).value,
             "atomic_snapshot": False,
             "external_dependencies": deps,

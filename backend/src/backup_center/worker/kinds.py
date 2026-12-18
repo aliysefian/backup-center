@@ -126,8 +126,10 @@ def run_app_restore_test(ctx: JobContext) -> str:
     from ..providers.application.gitlab.remote import backup_name
 
     ctx.set_state("RESTORE_TEST")
+    from ..core.config import GitLabConfig
+
     app = ctx.cfg.application
-    if app is None or app.restore_verification is None:
+    if not isinstance(app, GitLabConfig) or app.restore_verification is None:
         raise PermanentFailure("restore verification is not configured for this source", "not_configured")
     rv = app.restore_verification
     with session_scope() as s:

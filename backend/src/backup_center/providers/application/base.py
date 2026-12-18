@@ -87,6 +87,9 @@ class VerificationReport:
     checks: list[dict[str, Any]] = field(default_factory=list)
     facts: dict[str, Any] = field(default_factory=dict)  # e.g. application version found inside the archive
     failures: list[str] = field(default_factory=list)
+    # artifact name -> reason, for artifacts that failed verification individually. A provider that tolerates partial results
+    # (several independent database dumps) keeps the others; otherwise any entry fails the whole verification.
+    failed_artifacts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -110,6 +113,28 @@ class ProviderContext:
 
 class ApplicationBackupProvider(ABC):
     capabilities: ProviderCapabilities
+    subdir = "app"  # directory inside the snapshot payload
+    display_name = "Application"
+
+    def own_name(self, execution_id: str) -> str | None:
+        """Name of this execution's own generation on the host (so a resumed run is not blocked by its own process)."""
+        return None
+
+    def resource_for(self, a: RemoteArtifact) -> tuple[str, str]:
+        """(job resource kind, resource name) of an artifact, shown in the verification matrix."""
+        return ("application" if a.kind == "application_archive" else "appconfig", a.name)
+
+    def tolerates_failure(self, a: RemoteArtifact) -> bool:
+        """True when this artifact can fail on its own (an independent database dump) without invalidating the others."""
+        return False
+
+    def tidy_remote(self, ctx: ProviderContext) -> None:
+        """After a permanent failure: remove what is safe to remove on the host. Must never touch a still-running generation."""
+        return None
+
+    def partial_message(self, ctx: ProviderContext) -> str | None:
+        """A message when the execution succeeded only partially (some required components failed); None when it is complete."""
+        return None
 
     @abstractmethod
     def discover(self, ssh: SSHClient, hint: dict[str, Any] | None = None) -> list[dict[str, Any]]:

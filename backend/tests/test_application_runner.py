@@ -41,6 +41,8 @@ class FakeProvider(ApplicationBackupProvider):
     """Stands in for GitLab: the "host" is a local directory; counts how often the application backup is generated."""
 
     capabilities = ProviderCapabilities("gitlab", "Fake", None, ("docker",), (), ())  # type: ignore[arg-type]
+    subdir = "gitlab"
+    display_name = "GitLab"
     host: Path
     generated = 0
     fail_generation = False
@@ -94,7 +96,8 @@ class FakeProvider(ApplicationBackupProvider):
 
     def describe(self, ctx):
         return {"application": {"name": "GitLab", "version": "17.5.2", "edition": "CE", "deployment_type": "docker"}, "consistency_class": "APPLICATION_NATIVE", "atomic_snapshot": False,
-                "external_dependencies": [{"id": "external-redis", "name": "External Redis", "coverage": "not_covered"}], "skipped_components": [], "recovery_requirements": ["same version"]}
+                "external_dependencies": [{"id": "external-redis", "name": "External Redis", "coverage": "not_covered"}], "skipped_components": [], "recovery_requirements": ["same version"],
+                "manifest_extra": {"configuration_coverage": ((ctx.store.get()["info"].get("verification") or {}).get("facts") or {}).get("configuration_coverage") or {}, "recovery_inventory": {"before": {}, "after": {}}, "skipped_components": []}}
 
     def cleanup(self, ctx, *, committed):
         type(self).cleaned = type(self).cleaned or committed

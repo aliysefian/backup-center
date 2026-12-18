@@ -189,7 +189,7 @@ def overview(s: Session, st: Settings) -> list[dict[str, Any]]:
             offsite.append({"repository": r.name, "state": rj.state if rj else "not_queued", "error": rj.error if rj else None})
         rv = latest_restore_verification(s, last.id) if last else None
         out.append({
-            "source_id": src.id, "name": src.name, "enabled": src.enabled, "provider": cfg.application.type, "deployment": cfg.application.deployment,
+            "source_id": src.id, "name": src.name, "enabled": src.enabled, "provider": cfg.application.type, "deployment": getattr(cfg.application, "deployment", None),
             "application": (last.application if last else None), "consistency_class": last.consistency_class if last else None, "verification_class": last.verification_class if last else None,
             "last_native_backup": {"snapshot_id": last.id, "at": last.created_at.isoformat(), "size": last.logical_size} if last else None,
             "last_verified_backup": {"snapshot_id": verified.id, "at": verified.created_at.isoformat(), "class": verified.verification_class} if verified else None,

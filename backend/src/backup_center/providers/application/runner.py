@@ -44,15 +44,9 @@ GUARANTEE_QUIESCED = (
     "Application-native backup taken in an administrator-configured maintenance mode (application writers stopped for the generation window and "
     "restored afterwards). Still not an atomic snapshot of external dependencies; restore verification is reported separately."
 )
-SUBDIR = "gitlab"
-
 
 class ChecksumMismatch(TransientStageError):
     code = "checksum_mismatch"
-
-
-def _resource_kind(a: RemoteArtifact) -> str:
-    return "application" if a.kind == "application_archive" else "appconfig"
 
 
 def execute_application_backup(ctx: JobContext) -> str:
@@ -73,7 +67,7 @@ def execute_application_backup(ctx: JobContext) -> str:
     job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not store.get()["info"].get("start_notified"):
         store.merge("info", start_notified=True)
-        _notify(ctx, "app_backup_started", "GitLab backup started", f"execution {execution_id}")
+        _notify(ctx, "app_backup_started", f"{provider.display_name} backup started", f"execution {execution_id}")
     final: str | None = None
     try:
         existing = _existing_snapshot_state(ctx.job_id)
@@ -85,6 +79,8 @@ def execute_application_backup(ctx: JobContext) -> str:
                 _stages_until_verify(ctx, provider, runner, pctx, store)
             final = _commit(ctx, provider, runner, pctx, store, run)
         _cleanup(ctx, provider, runner, pctx, store)
+        if partial := provider.partial_message(pctx):
+            raise PermanentFailure(partial, "partial_backup")  # what succeeded is stored (and flagged); the run itself is not a success
         return final
     except BaseException as e:
         _on_failure(ctx, provider, pctx, store, e)
@@ -157,8 +153,8 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
     # 4 artifacts: exactly the archive named after this execution
     def artifacts() -> dict[str, Any]:
         arts = provider.discover_artifacts(pctx)
-        keep = [a for a in store.get()["artifacts"] if a["kind"] != "application_archive"]
-        store.set_artifacts(keep + [a.as_dict() for a in arts])
+        keep = [a for a in store.get()["artifacts"] if a["kind"] == "configuration"]
+        store.set_artifacts([a.as_dict() for a in arts] + keep)
         return {"artifacts": [a.name for a in arts], "size": sum(a.size for a in arts)}
 
     runner.run("artifacts", artifacts, reuse=reuse("artifacts"))
@@ -166,7 +162,7 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
     # 5 configuration and secrets
     def config() -> dict[str, Any]:
         arts = provider.capture_configuration(pctx)
-        keep = [a for a in store.get()["artifacts"] if a["kind"] == "application_archive"]
+        keep = [a for a in store.get()["artifacts"] if a["kind"] != "configuration"]
         store.set_artifacts(keep + [a.as_dict() for a in arts])
         try:
             inv = provider.recovery_inventory(pctx)
@@ -176,23 +172,27 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
         if inv:
             store.merge("info", inventory_after=inv)
         else:
-            ctx.warn("row counts of the live GitLab could not be read: a later restore verification can only check that the restore succeeds, not the amount of restored data")
+            if getattr(pctx.app, "capture_inventory", False):
+                ctx.warn("row counts of the live GitLab could not be read: a later restore verification can only check that the restore succeeds, not the amount of restored data")
         return {"artifacts": [a.name for a in arts]}
 
     runner.run("config", config, reuse=reuse("config"))
     arts = [RemoteArtifact.from_dict(a) for a in store.get()["artifacts"]]
     for a in arts:
-        ctx.declare_resource(_resource_kind(a), a.name, a.kind == "application_archive")
-        ctx.update_resource(_resource_kind(a), a.name, bytes_total=a.size, details={"source_sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))})
+        rkind, rname = provider.resource_for(a)
+        ctx.declare_resource(rkind, rname, a.kind != "configuration" and not provider.tolerates_failure(a))
+        ctx.update_resource(rkind, rname, bytes_total=a.size, details={"source_sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))})
     _hook(ctx, pctx, store, "before_transfer")
     # 6 transfer (resumable; per-artifact checkpoint)
     if store.stage("transfer").get("status") == "failed":
-        _notify(ctx, "app_transfer_resumed", "GitLab backup transfer resumed", "the transfer continues from the artifacts already generated; no new backup is generated")
+        _notify(ctx, "app_transfer_resumed", f"{provider.display_name} backup transfer resumed", "the transfer continues from the artifacts already generated; no new backup is generated")
     try:
-        runner.run("transfer", lambda: _transfer(ctx, pctx, store, arts), job_state="FILE_TRANSFER", attempts=pctx.app.stage_retry_attempts)
+        runner.run("transfer", lambda: _transfer(ctx, provider, pctx, store, arts), job_state="FILE_TRANSFER", attempts=pctx.app.stage_retry_attempts)
     except TransientFailure as e:
-        _notify(ctx, "app_transfer_interrupted", "GitLab backup transfer interrupted", f"{e}. The generated backup is kept and the transfer is retried without generating a new one.")
+        _notify(ctx, "app_transfer_interrupted", f"{provider.display_name} backup transfer interrupted", f"{e}. The generated backup is kept and the transfer is retried without generating a new one.")
         raise
+    failed = store.get()["info"].get("failed_artifacts") or {}
+    arts = [a for a in arts if a.name not in failed]
     # 7 verify
     runner.run("verify", lambda: _verify(ctx, provider, pctx, store, arts), job_state="ARCHIVE_VERIFICATION", retry=False, reuse=lambda r: False)
     _hook(ctx, pctx, store, "after_verification")
@@ -214,7 +214,7 @@ def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provi
         if kind == "network" or e.transient:
             raise TransientStageError(f"production server unreachable: {e}") from e
         raise PermanentFailure(str(e), "ssh_" + kind) from e
-    checks = provider.preflight(pctx.ssh, ctx.cfg, ctx.settings, own_name=_own_name(pctx), resuming=resuming)
+    checks = provider.preflight(pctx.ssh, ctx.cfg, ctx.settings, own_name=provider.own_name(pctx.execution_id), resuming=resuming)
     for c in checks:
         ctx.log("INFO" if c.ok else ("ERROR" if c.severity == "error" else "WARNING"), f"preflight {c.name}: {c.detail}")
         if not c.ok and c.severity == "warning":
@@ -224,35 +224,37 @@ def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provi
     return {"checks": [c.as_dict() for c in checks], "resuming": resuming}
 
 
-def _own_name(pctx: ProviderContext) -> str:
-    from .gitlab.remote import backup_name
-
-    return backup_name(pctx.execution_id)
-
-
 def _last_size(source_id: str) -> int:
     with session_scope() as s:
         return int(s.scalar(select(Snapshot.logical_size).where(Snapshot.source_id == source_id).order_by(Snapshot.created_at.desc())) or 0)
 
 
-def _transfer(ctx: JobContext, pctx: ProviderContext, store: ExecutionStore, arts: list[RemoteArtifact]) -> dict[str, Any]:
-    dest = pctx.job_dir / SUBDIR
+def _record_failed(store: ExecutionStore, name: str, stage: str, reason: str) -> None:
+    failed = dict(store.get()["info"].get("failed_artifacts") or {})
+    failed[name] = {"stage": stage, "reason": reason[:500]}
+    store.merge("info", failed_artifacts=failed)
+
+
+def _transfer(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, store: ExecutionStore, arts: list[RemoteArtifact]) -> dict[str, Any]:
+    dest = pctx.job_dir / provider.subdir
     dest.mkdir(parents=True, exist_ok=True)
     done: dict[str, Any] = dict((store.stage("transfer").get("detail") or {}).get("files") or {})
     app = pctx.app
     for a in arts:
         ctx.check_cancel()
-        kind = _resource_kind(a)
+        kind, rname = provider.resource_for(a)
         local = dest / a.name
         rec = done.get(a.name)
         if rec and rec.get("sha256") == a.sha256 and local.is_file() and local.stat().st_size == a.size:
             ctx.log("INFO", f"{a.name}: already transferred and verified by an earlier attempt, reused")
-            ctx.progress(kind, a.name, a.size, a.size, None, force=True)
+            ctx.progress(kind, rname, a.size, a.size, None, force=True)
             continue
-        ctx.update_resource(kind, a.name, status="running", bytes_total=a.size)
+        if a.name in (store.get()["info"].get("failed_artifacts") or {}):
+            continue
+        ctx.update_resource(kind, rname, status="running", bytes_total=a.size)
 
-        def prog(done_b: int, _t: int | None, speed: float | None, a: RemoteArtifact = a, kind: str = kind) -> None:
-            ctx.progress(kind, a.name, min(done_b, a.size), a.size, speed)
+        def prog(done_b: int, _t: int | None, speed: float | None, a: RemoteArtifact = a, kind: str = kind, rname: str = rname) -> None:
+            ctx.progress(kind, rname, min(done_b, a.size), a.size, speed)
 
         # a partial file from an interrupted attempt is continued by rsync (--partial-dir inside dest), not restarted
         rsync.pull_files(pctx.cfg.ssh, a.remote_dir, [a.remote_name], dest, should_cancel=ctx.should_cancel, on_progress=prog, total=a.size, timeout=app.transfer_timeout_seconds)
@@ -262,48 +264,74 @@ def _transfer(ctx: JobContext, pctx: ProviderContext, store: ExecutionStore, art
             raise ChecksumMismatch(f"{a.name}: size after transfer differs from the source ({local.stat().st_size if local.exists() else 'missing'} vs {a.size})")
         sha = sha256_file(local, should_cancel=ctx.should_cancel)
         ok = sha == a.sha256
-        ctx.update_resource(kind, a.name, transfer="passed", sha256="passed" if ok else "failed", status="done" if ok else "failed", bytes_done=a.size, details={"destination_sha256": sha})
+        ctx.update_resource(kind, rname, transfer="passed", sha256="passed" if ok else "failed", status="done" if ok else "failed", bytes_done=a.size, details={"destination_sha256": sha})
         ctx.log("INFO" if ok else "ERROR", f"{a.name}: SHA-256 source {a.sha256[:16]} destination {sha[:16]} -> {'OK' if ok else 'MISMATCH'}")
         if not ok:
             local.unlink(missing_ok=True)
             shutil.rmtree(dest / ".rsync-partial", ignore_errors=True)
-            n = int(store.stage("transfer").get("mismatches", 0)) + 1
-            store.update_stage("transfer", mismatches=n)
-            if n >= 2:
-                raise IntegrityFailure(f"{a.name}: SHA-256 mismatch after transfer (source {a.sha256}, backup {sha}), repeated", "checksum_mismatch")
+            mism = dict(store.stage("transfer").get("mismatch_by_artifact") or {})
+            mism[a.name] = int(mism.get(a.name, 0)) + 1
+            store.update_stage("transfer", mismatches=int(store.stage("transfer").get("mismatches", 0)) + 1, mismatch_by_artifact=mism)
+            if mism[a.name] >= 2:
+                msg = f"{a.name}: SHA-256 mismatch after transfer (source {a.sha256}, backup {sha}), repeated"
+                if provider.tolerates_failure(a):  # one corrupt dump must not discard the others
+                    ctx.warn(msg)
+                    ctx.update_resource(kind, rname, status="failed")
+                    _record_failed(store, a.name, "transfer", msg)
+                    continue
+                raise IntegrityFailure(msg, "checksum_mismatch")
             raise ChecksumMismatch(f"{a.name}: SHA-256 mismatch after transfer; transferring again")
         done[a.name] = {"sha256": sha, "size": a.size}
         store.update_stage("transfer", detail={"files": done})
-    return {"files": done, "bytes": sum(a.size for a in arts)}
+    return {"files": done, "bytes": sum(a.size for a in arts), "failed": list((store.get()["info"].get("failed_artifacts") or {}).keys())}
 
 
 def _verify(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, store: ExecutionStore, arts: list[RemoteArtifact]) -> dict[str, Any]:
-    local = {a.name: pctx.job_dir / SUBDIR / a.name for a in arts}
+    local = {a.name: pctx.job_dir / provider.subdir / a.name for a in arts}
     rep = provider.verify(pctx, local)
     for c in rep.checks:
         ctx.log("INFO" if c["ok"] else "WARNING", f"verify {c['name']}: {c.get('detail', '')}")
-    if not rep.structure_ok:
+    by_name = {a.name: a for a in arts}
+    if rep.failed_artifacts:
+        intolerable = [n for n in rep.failed_artifacts if n in by_name and not provider.tolerates_failure(by_name[n])]
+        for n, why in rep.failed_artifacts.items():
+            a = by_name.get(n)
+            if a is None:
+                continue
+            kind, rname = provider.resource_for(a)
+            ctx.update_resource(kind, rname, archive="failed", status="failed")
+            if not intolerable:
+                ctx.warn(f"{n}: {why}")
+                _record_failed(store, n, "verify", why)
+        if intolerable:
+            raise IntegrityFailure("archive verification failed: " + " | ".join(f"{n}: {rep.failed_artifacts[n]}" for n in intolerable), "archive_invalid")
+        arts = [a for a in arts if a.name not in rep.failed_artifacts]
+    elif not rep.structure_ok:
         for a in arts:
-            ctx.update_resource(_resource_kind(a), a.name, archive="failed", status="failed")
+            kind, rname = provider.resource_for(a)
+            ctx.update_resource(kind, rname, archive="failed", status="failed")
         raise IntegrityFailure("archive verification failed: " + " | ".join(rep.failures), "archive_invalid")
     cov = rep.facts.get("configuration_coverage") or {}
     for a in arts:
-        kind = _resource_kind(a)
-        ctx.update_resource(kind, a.name, archive="passed", restore="not_tested", application="passed" if a.kind == "application_archive" else "not_applicable",
-                            details={"facts": rep.facts} if a.kind == "application_archive" else {})  # fmt: skip
+        kind, rname = provider.resource_for(a)
+        primary = a.kind != "configuration"
+        ctx.update_resource(kind, rname, archive="passed", restore="not_tested" if primary else "not_applicable", application="passed" if primary and rep.facts.get("application_checked", True) else "not_applicable",
+                            details={"facts": rep.facts.get("per_artifact", {}).get(a.name, rep.facts)} if primary else {})  # fmt: skip
     if cov.get("included") and cov.get("missing"):
-        ctx.warn(f"configuration backup is incomplete: missing {', '.join(cov['missing'])}. A restored GitLab may not be able to decrypt stored secrets.")
+        ctx.warn(f"configuration backup is incomplete: missing {', '.join(cov['missing'])}. A restored application may not be able to decrypt stored secrets.")
         _notify(ctx, "app_config_incomplete", "Configuration backup incomplete", f"missing: {', '.join(cov['missing'])}")
+    for w in rep.facts.get("warnings", []):
+        ctx.warn(str(w))
     if rep.facts.get("version_mismatch"):
         ctx.warn("the GitLab version inside the archive differs from the version discovered before the backup (an upgrade during the backup?)")
     if rep.facts.get("missing_components"):
         ctx.warn(f"archive has no member for component(s): {', '.join(rep.facts['missing_components'])}")
     files = []
     for a in arts:
-        sha = sha256_file(pctx.job_dir / SUBDIR / a.name)
-        files.append({"path": f"{SUBDIR}/{a.name}", "resource": a.name, "size_bytes": a.size, "source_sha256": a.sha256, "destination_sha256": sha, "verified": sha == a.sha256, "unstable": False})
-    store.merge("info", files=files, verification={"facts": rep.facts, "checks": rep.checks})
-    return {"checks": len(rep.checks), "facts": {k: v for k, v in rep.facts.items() if k != "backup_information"}}
+        sha = sha256_file(pctx.job_dir / provider.subdir / a.name)
+        files.append({"path": f"{provider.subdir}/{a.name}", "resource": provider.resource_for(a)[1], "size_bytes": a.size, "source_sha256": a.sha256, "destination_sha256": sha, "verified": sha == a.sha256, "unstable": False})
+    store.merge("info", files=files, verification={"facts": {k: v for k, v in rep.facts.items() if k != "per_artifact"} | {"per_artifact": rep.facts.get("per_artifact", {})}, "checks": rep.checks})
+    return {"checks": len(rep.checks), "facts": {k: v for k, v in rep.facts.items() if k not in ("backup_information", "per_artifact")}}
 
 
 def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageRunner, pctx: ProviderContext, store: ExecutionStore, run: Run) -> str:
@@ -311,36 +339,37 @@ def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageR
     run.files = list(info.get("files") or [])
     desc = provider.describe(pctx)
     quiesced = desc["consistency_class"] == ConsistencyClass.APPLICATION_QUIESCED.value
-    ver = info.get("verification") or {}
-    cov = (ver.get("facts") or {}).get("configuration_coverage") or {}
-    backup_info = (ver.get("facts") or {}).get("backup_information") or {}
     st = ctx.settings
-    arts = [RemoteArtifact.from_dict(a) for a in store.get()["artifacts"]]
-    run.guarantees = GUARANTEE_QUIESCED if quiesced else GUARANTEE_NATIVE
+    failed = info.get("failed_artifacts") or {}
+    arts = [RemoteArtifact.from_dict(a) for a in store.get()["artifacts"] if a["name"] not in failed]
+    guarantee = desc.get("guarantee") or (GUARANTEE_QUIESCED if quiesced else GUARANTEE_NATIVE)
+    partial = provider.partial_message(pctx)
+    run.guarantees = guarantee
     run.consistency_label = desc["consistency_class"].lower()
     run.consistency_class = desc["consistency_class"]
-    run.verification_class = VerificationClass.STRUCTURE_VERIFIED.value if run.files and all(f["verified"] for f in run.files) else VerificationClass.CHECKSUM_VERIFIED.value
-    run.verification_extra = {"restore_test_status": "not_tested", "restore_test_passed": False, "structure_verified": True}
-    app_block = {**desc["application"], "backup_version": backup_info.get("gitlab_version"), "backup_created_at": backup_info.get("backup_created_at")}
-    run.application = {"provider": pctx.app.type, "execution_id": pctx.execution_id, **app_block}
+    run.verification_class = desc.get("verification_class") or (VerificationClass.STRUCTURE_VERIFIED.value if run.files and all(f["verified"] for f in run.files) else VerificationClass.CHECKSUM_VERIFIED.value)
+    run.verification_extra = {"restore_test_status": "not_tested", "restore_test_passed": False, "structure_verified": True, **({"partial": True, "failed_components": sorted(failed)} if partial else {})}
+    app_block = desc["application"]
+    run.application = {"provider": pctx.app.type, "execution_id": pctx.execution_id, **app_block, **({"partial": True} if partial else {})}
     started = ctx.started_at()
     run.manifest_extra = {
         "provider": pctx.app.type,
         "execution_id": pctx.execution_id,
         "application": app_block,
-        "consistency": {"class": desc["consistency_class"], "atomic_snapshot": desc["atomic_snapshot"], "guarantee": run.guarantees},
-        "artifacts": [{"name": a.name, "kind": a.kind, "size": a.size, "sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))} for a in arts],
-        "configuration_coverage": cov,
-        "recovery_inventory": {"before": info.get("inventory_before") or {}, "after": info.get("inventory_after") or {}},
+        "consistency": {"class": desc["consistency_class"], "atomic_snapshot": desc["atomic_snapshot"], "guarantee": guarantee, **desc.get("consistency_extra", {})},
+        "artifacts": [{"name": a.name, "path": f"{provider.subdir}/{a.name}", "kind": a.kind, "size": a.size, "sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))} for a in arts],
         "external_dependencies": desc["external_dependencies"],
-        "skipped_components": desc["skipped_components"],
         "recovery_requirements": desc["recovery_requirements"],
         "remote_generation_runs": int(store.get()["remote"].get("generation_runs", 1)),
         "timing": {"started_at": started.isoformat(), "duration_s": round((datetime.now(UTC) - started).total_seconds(), 1)},
         "stages": {k: {kk: v.get(kk) for kk in ("status", "attempts", "reused", "duration_s")} for k, v in store.get()["stages"].items()},
+        **({"partial": {"failed": failed, "message": partial}} if partial else {}),
+        **desc.get("manifest_extra", {}),
     }
-    if st.storage_mode != "restic" and pctx.app.include_config:
-        ctx.warn("storage_mode=filesystem: the configuration archive (including gitlab-secrets.json) is stored unencrypted")
+    if partial:
+        ctx.warn(partial)
+    if st.storage_mode != "restic" and any(a.meta.get("sensitive") for a in arts):
+        ctx.warn("storage_mode=filesystem: artifacts that contain secrets are stored unencrypted")
     box: dict[str, str] = {}
 
     def commit() -> dict[str, Any]:
@@ -351,7 +380,7 @@ def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageR
     missing = [d for d in desc["external_dependencies"] if d["coverage"] != "native" and not d.get("acknowledged")]
     if missing:
         ctx.warn("external dependencies without backup coverage: " + ", ".join(d["name"] for d in missing))
-        _notify(ctx, "app_dependency_missing", "GitLab external dependencies are not covered", "; ".join(f"{d['name']} ({d['coverage']})" for d in missing),
+        _notify(ctx, "app_dependency_missing", f"{provider.display_name} external dependencies are not covered", "; ".join(f"{d['name']} ({d['coverage']})" for d in missing),
                 key=f"app_dependency_missing:{ctx.cfg.id}:{','.join(sorted(d['id'] for d in missing))}")
     _hook(ctx, pctx, store, "after_storage")
     return box["final"]
@@ -384,7 +413,11 @@ def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Prov
         return
     store.mark("cancelled" if cancelled else "failed")
     if isinstance(e, PermanentFailure):
-        specific = {"remote_state_unknown": ("app_remote_state_unknown", "GitLab backup state unknown"), "gitlab_backup_failed": ("app_generation_failed", "GitLab native backup failed")}.get(e.code)
+        specific = {
+            "remote_state_unknown": ("app_remote_state_unknown", f"{provider.display_name} backup state unknown"), "gitlab_backup_failed": ("app_generation_failed", "GitLab native backup failed"),
+            "pg_dump_failed": ("app_generation_failed", "PostgreSQL logical backup failed"), "partial_backup": ("pg_backup_partial", "Backup only partially completed"),
+            "pg_auth_failed": ("pg_auth_failed", "PostgreSQL authentication failed"), "pg_insufficient_permissions": ("pg_insufficient_permissions", "PostgreSQL backup permissions are insufficient"),
+        }.get(e.code)
         if specific:
             _notify(ctx, specific[0], specific[1], str(e))
             e.notified = True  # type: ignore[attr-defined]  # the worker then skips its generic backup_failed notification
@@ -400,20 +433,8 @@ def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Prov
 
 def _tidy_remote(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, store: ExecutionStore) -> None:
     """Try to remove the execution's remote leftovers immediately; anything still running is left for the next run's reconciliation."""
-    from .gitlab import remote as glr
-
     try:
-        rem = store.get()["remote"]
-        name = rem.get("name")
-        if not name or not rem.get("remote_dir"):
-            return
-        if glr.probe(pctx.ssh, rem["remote_dir"], name)["state"] in ("running",):
-            return
-        cid = glr.resolve_container(pctx.ssh, pctx.app)
-        if glr.container_runs(pctx.ssh, cid, name):
-            return
-        provider._remove_remote(pctx.ssh, pctx.app, cid, rem["remote_dir"], name)  # type: ignore[attr-defined]
-        store.mark(store.get()["status"], remote_cleaned=True)
+        provider.tidy_remote(pctx)
     except Exception as e:  # noqa: BLE001
         ctx.log("INFO", f"remote leftovers kept for the next run's reconciliation: {type(e).__name__}")
 
