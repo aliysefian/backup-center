@@ -204,3 +204,64 @@ def tree(s: Session, server_id: str, *, include_missing: bool = True) -> dict[st
             pgs.append({**n, "databases": by_parent.get(n["key"], [])})
     return {"server_id": server_id, "compose_projects": projects, "standalone": standalone, "volumes": [n for n in nodes.values() if n["kind"] == KIND_VOLUME],
             "postgres_instances": pgs, "counts": {k: sum(1 for n in nodes.values() if n["kind"] == k and n["status"] == "present") for k in (KIND_PROJECT, KIND_SERVICE, KIND_CONTAINER, KIND_VOLUME, KIND_PG, KIND_DB)}}
+
+
+def instance_key_for(app: Any) -> str:
+    """Stable key of the PostgreSQL instance a source points at (the discovered key when the wizard supplied it)."""
+    if getattr(app, "infra_resource_key", None):
+        return str(app.infra_resource_key)
+    return "pg/standalone/" + safe_part(app.container or app.compose_service or "postgres")
+
+
+def find_server(s: Session, server_key: str | None) -> InfraServer | None:
+    """The registered server whose connection source talks to `host:port`."""
+    if not server_key:
+        return None
+    from ..models import Source
+    from .jobs import server_key_of
+
+    for srv in s.scalars(select(InfraServer)):
+        src = s.get(Source, srv.connection_source_id)
+        if src and server_key_of(src.config) == server_key:
+            return srv
+    return None
+
+
+def record_pg_discovery(s: Session, server_id: str, instance_key: str, instance: dict[str, Any], databases: list[dict[str, Any]], *, now: datetime | None = None) -> dict[str, Any]:
+    """Persist a SUCCESSFUL catalog inventory: the instance becomes `confirmed`, databases are upserted under it, databases that disappeared
+    become `missing` (never deleted). Returns {added, removed, new_unprotected}."""
+    now = now or utcnow()
+    inst = s.scalars(select(InfraResource).where(InfraResource.server_id == server_id, InfraResource.key == instance_key)).first()
+    if inst is None:
+        inst = InfraResource(server_id=server_id, key=instance_key, kind=KIND_PG, parent_key=None, name=str(instance.get("container") or instance_key), attrs={DOCKER: {}}, first_seen_at=now, last_seen_at=now, changed_at=now)
+        s.add(inst)
+        s.flush()
+    set_pg_section(inst, status="confirmed", confirmed_at=now.isoformat(), server_version=instance.get("server_version"), port=instance.get("port"), user=instance.get("user"),
+                   superuser=instance.get("superuser"), bypass_rls=instance.get("bypass_rls"), databases_discovered_at=now.isoformat(), client_version=instance.get("client_version"))  # fmt: skip
+    inst.last_seen_at = now
+    existing = {r.key: r for r in s.scalars(select(InfraResource).where(InfraResource.server_id == server_id, InfraResource.parent_key == instance_key, InfraResource.kind == KIND_DB))}
+    seen: set[str] = set()
+    out: dict[str, Any] = {"added": [], "removed": [], "new_unprotected": []}
+    for d in databases:
+        key = f"{instance_key}/db/{d['name']}"
+        seen.add(key)
+        attrs = {PG: {k: d.get(k) for k in ("size_bytes", "owner", "encoding", "collate", "ctype", "extensions", "can_connect", "backup_ready", "problems", "large_objects")}}
+        row = existing.get(key)
+        fp = fingerprint(attrs)
+        if row is None:
+            s.add(InfraResource(server_id=server_id, key=key, kind=KIND_DB, parent_key=instance_key, name=d["name"], attrs=attrs, fingerprint=fp, first_seen_at=now, last_seen_at=now, changed_at=now))
+            out["added"].append(d["name"])
+            if not d.get("approved") and not d.get("excluded"):
+                out["new_unprotected"].append(d["name"])
+            continue
+        if row.status == "missing":
+            row.status, row.missing_since = "present", None
+        if row.fingerprint != fp:
+            row.fingerprint, row.changed_at = fp, now
+        row.attrs, row.last_seen_at, row.name = attrs, now, d["name"]
+    for key, row in existing.items():
+        if key not in seen and row.status == "present":
+            row.status, row.missing_since, row.changed_at = "missing", now, now
+            out["removed"].append(row.name)
+    s.flush()
+    return out

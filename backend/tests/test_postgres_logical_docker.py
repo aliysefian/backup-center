@@ -322,3 +322,39 @@ def test_unapproved_new_database_is_reported_not_backed_up(pgx, pgc):
     assert set(data["scope"]["new_unprotected"]) >= {"app_two", WEIRD, EVIL, "postgres"}
     assert any(d["id"] == "unprotected-databases" for d in data["external_dependencies"])
     assert shlex.quote("x")  # keep shlex used
+
+
+def test_database_discovery_confirms_the_instance_and_flags_unprotected_databases(pgx, pgc, monkeypatch):
+    """Only a successful catalog query makes an instance `confirmed`; databases land in the inventory with sizes, owners and backup readiness."""
+    from backup_center.models import InfraResource
+    from backup_center.services import infrastructure as infra
+    from backup_center.worker import kinds
+
+    monkeypatch.setattr(kinds, "SSHClient", lambda ssh_cfg, should_cancel=None: LocalSSH())
+    cfg = pgx["make"](databases=["sport_db"], infra_resource_key="pg/sport/postgres/1")
+    with session_scope() as s:
+        infra.ensure_server(s, "srv", "Server", cfg.id)
+        jid = jobsvc.enqueue(s, cfg.id, kind="app_discovery").id
+    jobsvc.claim_next("w")
+    from backup_center.core.config import get_settings
+
+    assert kinds.run_app_discovery(JobContext(jid, "w", get_settings(), cfg, 1)) == "COMPLETED"
+    with session_scope() as s:
+        inst = s.scalars(select(InfraResource).where(InfraResource.key == "pg/sport/postgres/1")).one()
+        assert infra.pg_section(inst)["status"] == "confirmed" and infra.pg_section(inst)["server_version"].startswith("PostgreSQL 16")
+        dbs = {r.name: r for r in s.scalars(select(InfraResource).where(InfraResource.kind == "pg_database"))}
+        assert {"sport_db", "app_two", WEIRD, EVIL, "postgres"} <= set(dbs)
+        sport = infra.pg_section(dbs["sport_db"])
+        assert sport["owner"] == "sport" and sport["size_bytes"] > 0 and "hstore" in sport["extensions"] and sport["backup_ready"] is True and sport["large_objects"] >= 1
+        assert infra.pg_section(dbs["app_two"])["backup_ready"] is True
+    # a failed query never confirms anything
+    pw = pgx["tmp"] / "bad"
+    pw.write_text("wrong")
+    bad = pgx["make"](databases=["sport_db"], auth="password_file", host=pgx["ip"], password_file=str(pw), infra_resource_key="pg/other/db/1")
+    with session_scope() as s:
+        jid = jobsvc.enqueue(s, bad.id, kind="app_discovery").id
+    jobsvc.claim_next("w")
+    with pytest.raises(CommandError):
+        kinds.run_app_discovery(JobContext(jid, "w", get_settings(), bad, 1))
+    with session_scope() as s:
+        assert s.scalars(select(InfraResource).where(InfraResource.key == "pg/other/db/1")).first() is None

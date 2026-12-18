@@ -149,7 +149,42 @@ class PostgresLogicalProvider(ApplicationBackupProvider):
         return a.kind in (KIND_DUMP, KIND_GLOBALS)
 
     def discover(self, ssh: SSHClient, hint: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        return []  # instances are discovered by the infrastructure inventory (services/infrastructure.py)
+        """Read-only inventory of ONE instance (the one this source points at): version, databases with size / owner / encoding / locale /
+        extensions, and whether the configured account could back each of them up completely. Only reports success after real catalog queries."""
+        cfg = (hint or {}).get("cfg")
+        if cfg is None:
+            return []
+        app = self._app(cfg)
+        cid = ContainerRef(app).resolve(ssh)
+        pg = self._pg(ssh, app, cid)
+        num, ver = pg.server_version()
+        found = sql.parse_databases(pg.query(app.maintenance_database, sql.LIST_DATABASES_SQL))
+        hidden = int(pg.query(app.maintenance_database, sql.HIDDEN_DATABASES_SQL).strip() or "0")
+        role = pg.query(app.maintenance_database, sql.ROLE_SQL).strip().split(sql.SEP)
+        scope = sql.compute_scope(found, app)
+        dbs = []
+        for d in found:
+            row: dict[str, Any] = {"name": d.name, "size_bytes": d.size_bytes, "owner": d.owner, "encoding": d.encoding, "collate": d.collate, "ctype": d.ctype, "can_connect": d.can_connect,
+                                   "approved": d.name in app.databases, "excluded": d.name in app.exclude_databases, "in_scope": d.name in scope.selected, "extensions": [], "backup_ready": None, "problems": []}  # fmt: skip
+            if d.can_connect:
+                try:
+                    row["extensions"] = [ln.split(sql.SEP)[0] for ln in pg.query(d.name, sql.EXTENSIONS_SQL).strip().splitlines() if ln]
+                    t, q, sc, rls, blobs = (int(x) for x in pg.query(d.name, sql.PERMISSION_SQL).strip().split(sql.SEP))
+                    row["large_objects"] = blobs
+                    for n, label in ((t, "table(s) the backup role cannot SELECT"), (q, "sequence(s) it cannot read"), (sc, "schema(s) without USAGE"),
+                                     (rls, "row-level-security table(s) it cannot bypass")):  # fmt: skip
+                        if n:
+                            row["problems"].append(f"{n} {label}")
+                    row["backup_ready"] = not row["problems"]
+                except (CommandError, ValueError) as e:
+                    row["problems"].append(redact(str(e))[:200])
+                    row["backup_ready"] = False
+            dbs.append(row)
+        return [{
+            "instance": {"container": app.container or app.compose_service, "server_version": ver, "server_num": num, "client_version": pg.tool_version("pg_dump").strip(), "user": app.username,
+                         "superuser": bool(role and role[0] == "t"), "bypass_rls": bool(len(role) > 1 and role[1] == "t"), "port": app.port, "confirmed": True, "unsupported_names": hidden},
+            "databases": dbs, "scope": scope.as_dict(),
+        }]  # fmt: skip
 
     def validate(self, cfg: SourceConfig) -> list[str]:
         app = self._app(cfg)

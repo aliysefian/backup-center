@@ -110,12 +110,38 @@ def run_app_discovery(ctx: JobContext) -> str:
 
     ctx.set_state("PREFLIGHT")
     ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
+    if ctx.cfg.application is not None and ctx.cfg.application.type == "postgresql_logical":
+        return _pg_discovery(ctx, ssh)
     found = get_provider("gitlab").discover(ssh)
     for d in found:
         ctx.log("INFO", f"found {d['container']} ({d['edition']} {d['version'] or 'version unknown'}, {d['deployment_type']}, {d['state']})")
     if not found:
         ctx.log("WARNING", "no GitLab container found on this host: configure the installation manually")
     ctx.put(result={"provider": "gitlab", "host": ctx.cfg.ssh.host, "installations": found})
+    return "COMPLETED"
+
+
+def _pg_discovery(ctx: JobContext, ssh: SSHClient) -> str:
+    """Database inventory of the PostgreSQL instance this source points at (read-only catalog queries over the configured account)."""
+    from ..models import Job as JobRow
+    from ..monitoring import notify
+    from ..providers.application.registry import get_provider
+    from ..services import infrastructure as infra
+
+    found = get_provider("postgresql_logical").discover(ssh, {"cfg": ctx.cfg})
+    inst, dbs = found[0]["instance"], found[0]["databases"]
+    ctx.log("INFO", f"PostgreSQL {inst['server_version'].split(',')[0]}: {len(dbs)} accessible databases; account is {'a superuser' if inst['superuser'] else 'not a superuser'}")
+    recorded: dict | None = None
+    with session_scope() as s:
+        job = s.get(JobRow, ctx.job_id)
+        srv = infra.find_server(s, job.server_key if job else None)
+        if srv is not None:
+            recorded = infra.record_pg_discovery(s, srv.id, infra.instance_key_for(ctx.cfg.application), inst, dbs)
+            srv_name = srv.name
+    if recorded and recorded["new_unprotected"]:
+        notify.notify("infra_new_unprotected_database", f"New unprotected PostgreSQL database(s) on {srv_name}", ", ".join(recorded["new_unprotected"][:20]), source_id=ctx.cfg.id,
+                      dedup_key=f"infra_new_unprotected_database:{ctx.cfg.id}:{','.join(sorted(recorded['new_unprotected']))}")  # fmt: skip
+    ctx.put(result={"provider": "postgresql_logical", "host": ctx.cfg.ssh.host, "instance": inst, "databases": dbs, "scope": found[0]["scope"], "inventory": recorded})
     return "COMPLETED"
 
 
@@ -408,7 +434,7 @@ def run_source_preview(ctx: JobContext) -> str:
 
 
 def _application_preview(ctx: JobContext) -> str:
-    """Read-only preview of an application source: provider preflight plus what discovery sees (version, backup path, dependencies)."""
+    """Read-only preview of an application source: provider preflight plus what discovery sees (version, backup path, dependencies / databases)."""
     from ..providers.application.registry import get_provider
 
     cfg = ctx.cfg
@@ -419,11 +445,20 @@ def _application_preview(ctx: JobContext) -> str:
     for c in checks:
         if not c.ok:
             issues.append({"severity": c.severity, "code": "preflight", "message": f"{c.name}: {c.detail}"[:400]})
-    found = [d for d in provider.discover(ssh) if d["container"] == (cfg.application.container or d["container"])]  # type: ignore[union-attr]
-    for d in found:
-        for dep in d["external_dependencies"]:
-            if dep["coverage"] != "native":
-                issues.append({"severity": "warning", "code": f"dependency_{dep['coverage']}", "message": f"{dep['name']}: {dep['note']}"[:400]})
+    if cfg.application.type == "postgresql_logical":  # type: ignore[union-attr]
+        found = provider.discover(ssh, {"cfg": cfg}) if all(c.ok or c.severity == "warning" for c in checks) else []
+        for f in found:
+            for d in f["databases"]:
+                if d["in_scope"] and d["backup_ready"] is False:
+                    issues.append({"severity": "error", "code": "database_not_backup_ready", "message": f"{d['name']}: {'; '.join(d['problems'])}"[:400]})
+            if f["scope"]["new_unprotected"]:
+                issues.append({"severity": "warning", "code": "unprotected_databases", "message": "not backed up: " + ", ".join(f["scope"]["new_unprotected"][:10])})
+    else:
+        found = [d for d in provider.discover(ssh) if d["container"] == (getattr(cfg.application, "container", None) or d["container"])]
+        for d in found:
+            for dep in d["external_dependencies"]:
+                if dep["coverage"] != "native":
+                    issues.append({"severity": "warning", "code": f"dependency_{dep['coverage']}", "message": f"{dep['name']}: {dep['note']}"[:400]})
     ok = not any(i["severity"] == "error" for i in issues)
     ctx.put(result={"ok": ok, "revision": ctx.revision, "directories": [], "databases": [], "issues": issues, "application": found, "checks": [c.as_dict() for c in checks]})
     for i in issues:
