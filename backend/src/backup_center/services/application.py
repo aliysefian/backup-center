@@ -19,6 +19,16 @@ from . import snapshots as snapsvc
 RESTORE_KIND = "app_restore_test"
 
 
+def export_needs_ack(sensitive: set[str], resources: list[str]) -> bool:
+    """True when an export selection includes secret-bearing files. An empty list or an empty entry means the whole snapshot."""
+    if not sensitive:
+        return False
+    wanted = [r.strip("/") for r in resources]
+    if not resources or any(w == "" for w in wanted):
+        return True
+    return any(sp == w or sp.startswith(w + "/") for sp in sensitive for w in wanted)
+
+
 def _image_tag(app: dict[str, Any]) -> str | None:
     version, edition = app.get("backup_version") or app.get("version"), (app.get("edition") or "").lower()
     if not version or edition not in ("ce", "ee"):

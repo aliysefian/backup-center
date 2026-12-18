@@ -4315,6 +4315,12 @@
        }
       ],
       "title": "Confirm"
+     },
+     "acknowledge_sensitive": {
+      "type": "boolean",
+      "title": "Acknowledge Sensitive",
+      "description": "required when an export includes secret-bearing files (application configuration archives)",
+      "default": false
      }
     },
     "type": "object",

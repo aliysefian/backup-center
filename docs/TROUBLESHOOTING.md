@@ -16,6 +16,10 @@ Format: symptom, cause, fix. Commands assume the working directory is the Backup
 
 Job `error.code` values you will meet: `ssh_hostkey`, `ssh_auth`, `unreachable` (transient network), `preflight_local`, `preflight_source`, `pg_version`, `command_failed`, `storage`, `checksum_mismatch`, `archive_invalid`, `restore_failed`, `unstable_files`, `interrupted`, `repo_commit`, `tampered`, `internal`.
 
+## GitLab / application-aware backups
+
+Error codes (`remote_backup_active`, `gitlab_backup_failed`, `remote_state_unknown`, `hook_failed`, `archive_invalid`, ...) and their fixes are listed in [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md#12-troubleshooting).
+
 ## SSH: host key verification failed (`ssh_hostkey`)
 
 * **Symptom**: job `FAILED`, code `ssh_hostkey`, message `Host key verification failed` or `REMOTE HOST IDENTIFICATION HAS CHANGED` / `no matching host key`. Not retried.

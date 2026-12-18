@@ -1,6 +1,6 @@
 # Application-aware backup: codebase audit and implementation plan
 
-Status: Phase 0 (audit). Branch `feature/application-aware-backup`. Everything below was verified against the source
+Status: audit written first (Phase 0); the feature is now implemented, see [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md) for the result and its limits. Branch `feature/application-aware-backup`. Everything below was verified against the source
 code at commit `6530d4a`, not against the documentation. Where the two disagree this is stated.
 
 ## 1. Architecture as implemented

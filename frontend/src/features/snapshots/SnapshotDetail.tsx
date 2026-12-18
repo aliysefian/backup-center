@@ -227,6 +227,9 @@ export default function SnapshotDetailView() {
   );
 }
 
+/** Application configuration archives hold gitlab-secrets.json, keys and environment files: the API requires an explicit acknowledgement. */
+const isSensitivePath = (p: string | undefined) => /^gitlab\/(gitlab-config\.tar|container-inspect\.json|host-files\.tar)$/.test(p ?? "");
+
 function KV({ k, children }: { k: string; children: React.ReactNode }) {
   return (
     <div>
@@ -308,7 +311,7 @@ function FileBrowser({ snapshotId, canDownload, canExport, onExportPath }: { sna
                     <TableCell className="hidden font-mono text-[11px] text-muted-foreground sm:table-cell">{e.sha256 ? <span title={e.sha256}>{e.sha256.slice(0, 16)}…</span> : "—"}</TableCell>
                     <TableCell className="text-right">
                       {e.type === "file" && canDownload && e.path && (
-                        <a className={cn("inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-accent")} href={`/api/v1/snapshots/${snapshotId}/download?path=${encodeURIComponent(e.path)}`} aria-label={`Download ${e.name}`} title="Download">
+                        <a className={cn("inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-accent")} href={`/api/v1/snapshots/${snapshotId}/download?path=${encodeURIComponent(e.path)}${isSensitivePath(e.path) ? "&acknowledge_sensitive=true" : ""}`} onClick={(ev) => { if (isSensitivePath(e.path) && !window.confirm("This file contains secrets (configuration, certificates, credentials). The download is audited. Continue?")) ev.preventDefault(); }} aria-label={`Download ${e.name}`} title="Download">
                           <Download className="h-4 w-4" />
                         </a>
                       )}

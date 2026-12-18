@@ -20,7 +20,7 @@ TRACKED = {
     "gitlab_rails['registry_enabled']", "gitlab_rails['registry_path']", "gitaly['enable']", "gitlab_rails['backup_upload_connection']",
     "pages_external_url", "gitlab_rails['external_diffs_object_store_enabled']", "gitlab_rails['terraform_state_object_store_enabled']",
 }
-SECRET_WORDS = ("password", "secret", "token", "key", "credential")
+SECRET_WORDS = ("password", "secret", "token", "key", "credential", "connection")  # `*_connection` hashes embed access keys
 
 
 def _unquote(v: str) -> str:

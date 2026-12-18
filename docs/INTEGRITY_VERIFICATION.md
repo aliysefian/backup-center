@@ -108,3 +108,7 @@ The Integrity page shows, per source, the matrix for the newest verified job and
 3. Snapshot page: "Consistency" text, restore test status, signature validity.
 4. For a database you care about, add `required_tables`, `min_row_counts` and a query or two so level 5 is `passed` rather than `not_tested`.
 5. Periodically run the manual full-recovery validation ([RESTORE_GUIDE.md](RESTORE_GUIDE.md#5-manual-full-recovery-validation)); no automatic check replaces it.
+
+## Consistency and verification classes (snapshots)
+
+Each snapshot records how consistent its generation was (`consistency_class`: `UNKNOWN`, `LIVE_FILE_COPY`, `CRASH_CONSISTENT`, `APPLICATION_NATIVE`, `APPLICATION_QUIESCED`) and how far it was verified (`verification_class`: `NOT_VERIFIED`, `CHECKSUM_VERIFIED`, `STRUCTURE_VERIFIED`, `RESTORE_VERIFIED`, `VERIFICATION_FAILED`). Snapshots created before migration 0008 stay `UNKNOWN` / `NOT_VERIFIED`; classic backups created afterwards are `LIVE_FILE_COPY` (best-effort mode) with `CHECKSUM_VERIFIED` or `RESTORE_VERIFIED`. A checksum never implies application consistency. Details for application backups: [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md#4-consistency-and-trust-model).

@@ -11,6 +11,8 @@ import recovery from "../../docs/DISASTER_RECOVERY.md?raw";
 import security from "../../docs/SECURITY.md?raw";
 import troubleshooting from "../../docs/TROUBLESHOOTING.md?raw";
 import operations from "../../docs/OPERATIONS_RUNBOOK.md?raw";
+import application from "../../docs/APPLICATION_AWARE_BACKUP.md?raw";
+import applicationAudit from "../../docs/application-aware-backup-audit.md?raw";
 
 export type DocGroup = "Start" | "Configure" | "Operate" | "Understand";
 
@@ -29,12 +31,14 @@ export const docs: DocPage[] = [
   { slug: "postgresql-setup", title: "PostgreSQL setup", summary: "Prepare backup roles and choose a database access mode.", group: "Configure", content: postgresql },
   { slug: "storage-configuration", title: "Storage", summary: "Lay out, protect, and monitor backup storage.", group: "Configure", content: storage },
   { slug: "backup-configuration", title: "Backup configuration", summary: "Reference for sources, schedules, verification, and retention.", group: "Configure", content: backup },
+  { slug: "application-aware-backup", title: "Application-aware backups (GitLab)", summary: "Native GitLab backups: fields, stages, retry and resume, verification, restore.", group: "Configure", content: application },
   { slug: "operations-runbook", title: "Operations runbook", summary: "Daily checks, rotations, upgrades, and maintenance.", group: "Operate", content: operations },
   { slug: "integrity-verification", title: "Integrity verification", summary: "Understand every verification level and result state.", group: "Operate", content: integrity },
   { slug: "restore-guide", title: "Restore guide", summary: "Export snapshots, run restore tests, and recover data.", group: "Operate", content: restore },
   { slug: "disaster-recovery", title: "Disaster recovery", summary: "Recover when Backup Center itself is unavailable.", group: "Operate", content: recovery },
   { slug: "troubleshooting", title: "Troubleshooting", summary: "Diagnose common deployment and backup failures.", group: "Operate", content: troubleshooting },
   { slug: "architecture", title: "Architecture", summary: "Components, durable jobs, storage, and design decisions.", group: "Understand", content: architecture },
+  { slug: "application-aware-backup-audit", title: "Application-aware backup audit", summary: "Why live Docker backups restart, and how the design addresses it.", group: "Understand", content: applicationAudit },
   { slug: "security", title: "Security", summary: "Threat model, secrets, access control, and network boundaries.", group: "Understand", content: security },
 ];
 

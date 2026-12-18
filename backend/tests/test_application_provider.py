@@ -259,3 +259,9 @@ def test_pid_reuse_by_unrelated_process_is_not_running(tmp_path):
     d.mkdir()
     (d / "pid").write_text(f"{os.getpid()}\n")  # alive, but its command line does not mention our backup name
     assert remote.probe(ssh, str(d), "bcneverseen00001") == {"state": "dead"}
+
+
+def test_backup_upload_connection_is_detected_but_never_kept():
+    s = config_scan.parse_settings("gitlab_rails['backup_upload_connection'] = { 'provider' => 'AWS', 'aws_access_key_id' => 'AKIAEXAMPLEKEY', 'aws_secret_access_key' => 'xyz' }\n")
+    assert s["gitlab_rails['backup_upload_connection']"] == "<redacted>" and "AKIA" not in repr(s)
+    assert "backup-upload" in {d["id"] for d in config_scan.external_dependencies(s, [], [])}

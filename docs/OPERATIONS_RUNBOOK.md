@@ -330,3 +330,7 @@ Configure the monitor with a period of 30 minutes and a grace of about an hour. 
 ### Container log rotation
 
 Docker's default `json-file` driver does not rotate. Configure it in `/etc/docker/daemon.json` (`"log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "5"}`) and restart Docker, or the logs will grow without bound.
+
+## GitLab (application-aware) sources
+
+Daily: *Applications* page: backup age against RPO, retries, missing dependencies, offsite state. Weekly: open the latest job's *Backup execution* timeline and check that `generate` ran once (`generated 1×`). Monthly (or after a GitLab upgrade): run a **restore verification** on the separate restore host; until one passes the backup is shown as not proven restorable. After every GitLab upgrade run a manual backup and check that the version in the snapshot matches. Details and troubleshooting: [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md).

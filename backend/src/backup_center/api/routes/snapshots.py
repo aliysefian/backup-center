@@ -13,6 +13,7 @@ from ...core.db import get_session
 from ...models import AuditLog, Job, RecoveryRequest, Snapshot, SnapshotFile, Source
 from ...schemas.api import ExportIn, JobOut, Page, SnapshotOut, VerifyIn
 from ...security import auth
+from ...services import application as appsvc
 from ...services import jobs as jobsvc
 from ...services import snapshots as snapsvc
 from ..deps import paginate
@@ -195,10 +196,8 @@ def export(snap_id: str, body: ExportIn, request: Request, s: DB, p: auth.Admin)
         if ".." in r.split("/") or r.startswith("/") or "\x00" in r:
             raise HTTPException(422, f"invalid resource path {r!r}")
     sensitive = _sensitive_paths(snap)
-    if sensitive and not body.acknowledge_sensitive:
-        wanted = [r.rstrip("/") for r in body.resources]
-        if not wanted or any(sp == w or sp.startswith(w + "/") for sp in sensitive for w in wanted):
-            raise HTTPException(409, "this export includes secret-bearing files (configuration / credentials): repeat with acknowledge_sensitive=true to confirm; the export is audited")
+    if not body.acknowledge_sensitive and appsvc.export_needs_ack(sensitive, body.resources):
+        raise HTTPException(409, "this export includes secret-bearing files (configuration / credentials): repeat with acknowledge_sensitive=true to confirm; the export is audited")
     req = RecoveryRequest(snapshot_id=snap_id, source_id=snap.source_id, resources=body.resources, mode="export", requested_by=p.name)
     s.add(req)
     s.flush()

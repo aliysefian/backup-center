@@ -543,6 +543,8 @@ def test_sensitive_downloads_need_admin_and_acknowledgement(fx, client):
         assert s.scalars(select(AuditLog).where(AuditLog.action == "snapshot.download_sensitive")).first() is not None
     h = login(client, "admin")
     assert client.post(f"/api/v1/snapshots/{sid}/export", json={"resources": []}, headers=h).status_code == 409  # whole-snapshot export includes the secrets
+    assert client.post(f"/api/v1/snapshots/{sid}/export", json={"resources": [""]}, headers=h).status_code == 409  # an empty entry also means "everything"
+    assert client.post("/api/v1/recovery", json={"snapshot_id": sid, "resources": [], "mode": "export"}, headers=h).status_code == 409  # the recovery centre is guarded too
     assert client.post(f"/api/v1/snapshots/{sid}/export", json={"resources": ["gitlab/gitlab-backup.tar"]}, headers=h).status_code == 202
 
 

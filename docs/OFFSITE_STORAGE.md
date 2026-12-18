@@ -49,3 +49,23 @@ Do not certify bare-metal recovery without rehearsing it with the real provider 
 ## Validation and troubleshooting
 
 Run `make test` and `cd frontend && npm run build`. The backend tests include a Moto S3 multipart upload, a full boto3 upload/discovery/media recovery cycle, and a simulated signed-marker catalog-free media recovery; they do not prove AWS or ParsPack account compatibility. Configure a dedicated test bucket/prefix with separate credentials for real-provider validation. A failed test connection may mean invalid credentials, bucket permissions, DNS, endpoint allowlist, TLS, or unsupported S3 inspection APIs. A failed replication job remains in the queue, while the verified local snapshot remains available. Check the job's error class and retry after correcting the condition; never disable TLS verification.
+
+## Cloudflare R2 (generic S3)
+
+R2 works through **Add repository → Generic S3**. Offsite copies are in addition to the local backup; they do not reduce the space needed locally.
+
+1. In `.env` allow the host (hostname only, no scheme, no bucket) and restart: `S3_ALLOWED_ENDPOINTS=<account-id>.r2.cloudflarestorage.com`, then `docker compose up -d`.
+2. In Cloudflare create an **R2 API token** with Object Read & Write on the bucket. You get an Access Key ID and a Secret Access Key; the Zone ID, Account ID and the `cfat_…` API token value are **not** used by Backup Center.
+3. Fill the form:
+
+| Field | Value |
+| --- | --- |
+| Endpoint | `https://<account-id>.r2.cloudflarestorage.com` (origin only: **no** `/bucket` path; HTTPS is mandatory because the credentials and data travel over it) |
+| Bucket | the bucket name |
+| Region | `auto` |
+| Object prefix | e.g. `backup-center` (a folder inside the bucket) |
+| Addressing style | Automatic (use *path* if the test fails) |
+| Storage class | empty |
+| Access Key ID / Secret Access Key | from the token; write-only |
+
+4. Save, **Test connection**, tick the sources to replicate, enable. Escrow `secrets/offsite_key`: without it the cloud copies cannot be decrypted. If a secret was ever pasted somewhere public, delete that token in Cloudflare and create a new one.

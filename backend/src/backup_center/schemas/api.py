@@ -175,6 +175,7 @@ class RecoveryIn(BaseModel):
     resources: list[str] = Field(default_factory=list)
     mode: str = Field("export", pattern="^(export|restore_test|production_restore)$")
     confirm: str | None = None
+    acknowledge_sensitive: bool = Field(False, description="required when an export includes secret-bearing files (application configuration archives)")
 
 
 class RepoCheckIn(BaseModel):

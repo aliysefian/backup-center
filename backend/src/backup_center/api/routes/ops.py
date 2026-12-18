@@ -248,6 +248,12 @@ def start_recovery(body: RecoveryIn, request: Request, s: DB, p: auth.Operator) 
         raise HTTPException(501, "direct production restore is intentionally not implemented; restore from an export using the runbook")
     if body.mode == "export" and p.role != "admin":
         raise HTTPException(403, "exports require the admin role")
+    if body.mode == "export" and not body.acknowledge_sensitive:
+        from ...services.application import export_needs_ack
+        from .snapshots import _sensitive_paths
+
+        if export_needs_ack(_sensitive_paths(snap), body.resources):
+            raise HTTPException(409, "this export includes secret-bearing files (configuration / credentials): repeat with acknowledge_sensitive=true to confirm; the export is audited")
     req = RecoveryRequest(snapshot_id=snap.id, source_id=snap.source_id, resources=body.resources, mode=body.mode, requested_by=p.name)
     s.add(req)
     s.flush()
