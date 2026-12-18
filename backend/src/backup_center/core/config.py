@@ -527,6 +527,35 @@ class GitLabConfig(Strict):
         return self
 
 
+class ServerPolicy(Strict):
+    """Resource-aware scheduling limits for ONE server (all optional: unset means "no limit beyond the global settings")."""
+
+    max_concurrent_backups: int | None = Field(default=None, ge=1, le=64)  # running backup jobs against this server
+    max_concurrent_database_backups: int | None = Field(default=None, ge=1, le=64)  # PostgreSQL logical backups at the same time
+    max_concurrent_transfers: int | None = Field(default=None, ge=1, le=64)
+    max_per_instance: int = Field(default=1, ge=1, le=16)  # simultaneous dumps inside one PostgreSQL instance (default: sequential)
+    min_free_disk_percent: float | None = Field(default=None, ge=0, le=95)  # free space required on the staging filesystem of the server
+    max_transfer_bandwidth_mbps: float | None = Field(default=None, gt=0, le=100000)
+    defer_on_high_load: bool = False
+    load_threshold: float | None = Field(default=None, gt=0, le=1000)  # 1-minute load average per CPU above which a backup is deferred
+    max_deferral_minutes: int = Field(default=120, ge=1, le=7 * 24 * 60)  # after this the backup runs anyway (never starved)
+    window_start: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")  # backups only start inside this window
+    window_end: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    window_timezone: str | None = None
+    jitter_seconds: int = Field(default=0, ge=0, le=3600)  # random delay added to scheduled starts
+    priority: int = Field(default=0, ge=-10, le=10)  # higher runs first when several jobs wait
+
+    @model_validator(mode="after")
+    def _window(self) -> ServerPolicy:
+        if bool(self.window_start) != bool(self.window_end):
+            raise ValueError("window_start and window_end must be set together")
+        if self.window_timezone:
+            ZoneInfo(self.window_timezone)
+        if self.defer_on_high_load and not self.load_threshold:
+            raise ValueError("defer_on_high_load needs load_threshold")
+        return self
+
+
 class ScheduleConfig(Strict):
     enabled: bool = True
     # one or more daily wall-clock times (HH:MM) in `timezone`; the legacy single `time` key is still accepted on input

@@ -27,6 +27,10 @@ EVENTS = {
     "repeated_warnings": "warning", "shrinking_backup": "error", "recovery_drill_failed": "error", "repository_check_failed": "error",
     # application-aware backups (info events are off by default)
     "app_backup_started": "info", "app_generation_failed": "error", "app_transfer_interrupted": "warning", "app_transfer_resumed": "info",
+    # infrastructure discovery, PostgreSQL logical backup, groups, resource-aware scheduling (info events are off by default)
+    "infra_new_postgres": "warning", "infra_new_unprotected_database": "warning", "infra_compose_changed": "info", "infra_postgres_unavailable": "error",
+    "infra_discovery_failed": "warning", "pg_auth_failed": "error", "pg_insufficient_permissions": "error", "pg_backup_partial": "warning",
+    "group_component_failed": "error", "resource_deferral": "info",
     "app_remote_state_unknown": "error", "app_config_incomplete": "warning", "app_dependency_missing": "warning", "app_restore_verification_failed": "critical",
 }  # fmt: skip
 

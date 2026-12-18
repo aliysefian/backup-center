@@ -224,3 +224,20 @@ def test_next_occurrence_of_any_picks_earliest_slot():
     assert next_occurrence_of_any(times, "UTC", datetime(2026, 1, 1, 2, 0, tzinfo=UTC)) == datetime(2026, 1, 1, 3, 0, tzinfo=UTC)
     assert next_occurrence_of_any(times, "UTC", datetime(2026, 1, 1, 3, 0, tzinfo=UTC)) == datetime(2026, 1, 1, 15, 0, tzinfo=UTC)
     assert next_occurrence_of_any(times, "UTC", datetime(2026, 1, 1, 22, 0, tzinfo=UTC)) == datetime(2026, 1, 2, 3, 0, tzinfo=UTC)
+
+
+def test_read_only_discovery_jobs_do_not_conflict_with_an_active_backup(source):
+    """Migration 0009: discovery runs while a backup is active, but two backups (or a backup and a restore test) still cannot."""
+    from sqlalchemy.exc import IntegrityError
+
+    with session_scope() as s:
+        jobsvc.enqueue(s, source.id)
+    with session_scope() as s:
+        assert jobsvc.enqueue(s, source.id, kind="infra_discovery").kind == "infra_discovery"
+        assert jobsvc.enqueue(s, source.id, kind="app_discovery").kind == "app_discovery"
+    with pytest.raises(jobsvc.ActiveJobExists), session_scope() as s:
+        jobsvc.enqueue(s, source.id, kind="restore_test")
+    # the database itself is the backstop: bypass the service check and try to insert a second active backup
+    with pytest.raises(IntegrityError), session_scope() as s:
+        s.add(Job(kind="backup", source_id=source.id, state="QUEUED"))
+        s.flush()

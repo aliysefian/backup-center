@@ -454,3 +454,63 @@ KINDS = {
     "app_discovery": run_app_discovery,
     "app_restore_test": run_app_restore_test,
 }
+
+
+def run_infra_discovery(ctx: JobContext) -> str:
+    """Read-only Docker / Compose / PostgreSQL-candidate discovery for a registered server (nothing on the host is modified)."""
+    from ..models import InfraDiscoveryRun, InfraServer
+    from ..monitoring import notify
+    from ..providers.infrastructure import docker as dk
+    from ..services import infrastructure as infra
+
+    ctx.set_state("PREFLIGHT")
+    with session_scope() as s:
+        job = s.get(Job, ctx.job_id)
+        assert job
+        server_id = str(job.params.get("server_id") or "")
+        server = s.get(InfraServer, server_id)
+        if server is None:
+            raise PermanentFailure("unknown server", "unknown_server")
+        run = InfraDiscoveryRun(server_id=server_id, job_id=ctx.job_id, kind="docker")
+        s.add(run)
+        s.flush()
+        run_id, server_name = run.id, server.name
+    ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
+    try:
+        inv = dk.collect(ssh)
+        ctx.log("INFO", f"Docker {inv.docker.get('server_version')} on {server_name}: {len(inv.containers)} containers, {len(inv.volumes)} volumes, {len(inv.compose_projects)} compose projects")
+        for w in inv.warnings:
+            ctx.warn(w)
+        probes = {c.name: dk.probe_postgres(ssh, c.name) for c in inv.containers if c.pg_signals and c.state == "running"}
+        desired = infra.build_desired(inv, probes)
+        with session_scope() as s:
+            diff = infra.apply_inventory(s, server_id, desired)
+            srv = s.get(InfraServer, server_id)
+            assert srv
+            srv.last_discovery_at, srv.last_discovery_status = utcnow(), "completed"
+            srv.discovery = {**(srv.discovery or {}), "docker": inv.docker}
+            r = s.get(InfraDiscoveryRun, run_id)
+            assert r
+            r.status, r.finished_at, r.summary = "completed", utcnow(), {"diff": diff, "docker": inv.docker, "warnings": inv.warnings}
+    except Exception as e:
+        with session_scope() as s:
+            r = s.get(InfraDiscoveryRun, run_id)
+            srv = s.get(InfraServer, server_id)
+            if r:
+                r.status, r.finished_at, r.error = "failed", utcnow(), str(e)[:1500]
+            if srv:
+                srv.last_discovery_status = "failed"
+        notify.notify("infra_discovery_failed", f"Infrastructure discovery failed: {server_name}", str(e)[:600], source_id=ctx.cfg.id, dedup_key=f"infra_discovery_failed:{server_id}")
+        raise
+    notify.resolve(f"infra_discovery_failed:{server_id}")
+    added_pg = [a for a in diff["added"] if a["kind"] == infra.KIND_PG]
+    if added_pg:
+        notify.notify("infra_new_postgres", f"New PostgreSQL instance discovered on {server_name}", ", ".join(a["name"] for a in added_pg), source_id=ctx.cfg.id, dedup_key=f"infra_new_postgres:{server_id}:{','.join(sorted(a['key'] for a in added_pg))}")
+    changed = [*diff["image_changed"], *diff["mounts_changed"]]
+    if changed:
+        notify.notify("infra_compose_changed", f"Container configuration changed on {server_name}", "; ".join(f"{c['name']}" for c in changed)[:600], source_id=ctx.cfg.id, dedup_key=f"infra_compose_changed:{server_id}:{','.join(sorted(c['key'] for c in changed))}")
+    ctx.put(result={"diff": diff["counts"], "docker": inv.docker})
+    return "COMPLETED"
+
+
+KINDS["infra_discovery"] = run_infra_discovery

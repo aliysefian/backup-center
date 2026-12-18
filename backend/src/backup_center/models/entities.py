@@ -21,6 +21,9 @@ ALL_STATES = ACTIVE_STATES + TERMINAL_STATES + ("INTERRUPTED",)
 PIPELINE_ORDER = ACTIVE_STATES[:9]  # QUEUED .. REPOSITORY_COMMIT
 
 _active_sql = ",".join(f"'{s}'" for s in ACTIVE_STATES)
+# read-only jobs that may run while a backup of the same source is active (they never modify anything)
+NON_EXCLUSIVE_KINDS = ("connection_test", "app_discovery", "infra_discovery")
+_exempt_sql = ",".join(f"'{k}'" for k in NON_EXCLUSIVE_KINDS)
 
 
 class User(Base):
@@ -111,13 +114,17 @@ class Job(Base):
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     integrity_status: Mapped[str] = mapped_column(String(16), default="pending")
     restore_status: Mapped[str] = mapped_column(String(16), default="pending")
+    # resource-aware scheduling (migration 0009): the SSH endpoint the job talks to, and why/until when it was deferred
+    server_key: Mapped[str | None] = mapped_column(String(300), index=True)
+    deferred_until: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    deferral_reason: Mapped[str | None] = mapped_column(String(300))
 
     resources: Mapped[list[JobResource]] = relationship(back_populates="job", cascade="all, delete-orphan")
 
     __table_args__ = (
         # at most one active job per source: prevents overlapping jobs at the database level
         Index("uq_one_active_job_per_source", "source_id", unique=True,
-              sqlite_where=text(f"state IN ({_active_sql}) AND kind <> 'connection_test'")),
+              sqlite_where=text(f"state IN ({_active_sql}) AND kind NOT IN ({_exempt_sql})")),
         Index("ix_jobs_queue", "state", "available_at"),
     )  # fmt: skip
 
@@ -209,6 +216,59 @@ class ApplicationExecution(Base):
     remote_cleaned: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class InfraServer(Base):
+    """A registered server. Credentials are NOT stored here: `connection_source_id` names the source whose SSH settings are used."""
+
+    __tablename__ = "infra_servers"
+    id: Mapped[str] = mapped_column(String(63), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    connection_source_id: Mapped[str] = mapped_column(String(63))
+    policy: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # resource-aware scheduling policy
+    discovery: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # {"scheduled": bool, "interval_hours": int, "docker": {...}}
+    last_discovery_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_discovery_status: Mapped[str | None] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class InfraResource(Base):
+    """Discovered infrastructure (compose project, service, container, volume, PostgreSQL instance, database). Never deleted when it
+    disappears: it becomes `missing` and keeps its history."""
+
+    __tablename__ = "infra_resources"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    server_id: Mapped[str] = mapped_column(String(63))
+    key: Mapped[str] = mapped_column(String(400))  # stable identity, see services/infrastructure.py
+    kind: Mapped[str] = mapped_column(String(24))
+    parent_key: Mapped[str | None] = mapped_column(String(400))
+    name: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(12), default="present", server_default="present")  # present | missing
+    attrs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    fingerprint: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    missing_since: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))  # intentionally not backed up
+
+    __table_args__ = (Index("uq_infra_resource_key", "server_id", "key", unique=True), Index("ix_infra_resources_kind", "server_id", "kind"))
+
+
+class InfraDiscoveryRun(Base):
+    __tablename__ = "infra_discovery_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    server_id: Mapped[str] = mapped_column(String(63))
+    job_id: Mapped[str | None] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(16), default="docker")
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | completed | failed
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (Index("ix_infra_discovery_runs_server", "server_id", "started_at"),)
 
 
 class SnapshotFile(Base):

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.db import session_scope
-from ..models import ACTIVE_STATES, RUNNING_STATES, TERMINAL_STATES, Job, JobEvent, JobTransition, Source
+from ..models import ACTIVE_STATES, NON_EXCLUSIVE_KINDS, RUNNING_STATES, TERMINAL_STATES, Job, JobEvent, JobTransition, Source
 from ..models.base import new_id, utcnow
 
 
@@ -20,6 +20,12 @@ class ActiveJobExists(Exception):
         super().__init__(f"source {job.source_id} already has an active job ({job.id}, {job.state})")
         self.job_id = job.id
         self.state = job.state
+
+
+def server_key_of(config: dict[str, Any]) -> str | None:
+    """`host:port` of the SSH endpoint a source talks to: the unit of per-server concurrency limits."""
+    ssh = (config or {}).get("ssh") or {}
+    return f"{str(ssh['host']).lower()}:{ssh.get('port', 22)}" if ssh.get("host") else None
 
 
 def enqueue(
@@ -32,14 +38,14 @@ def enqueue(
         raise LookupError(f"unknown source {source_id}")
     if schedule_key and s.scalar(select(Job.id).where(Job.schedule_key == schedule_key)):
         raise ActiveJobExists(s.scalars(select(Job).where(Job.schedule_key == schedule_key)).one())
-    if kind != "connection_test":
+    if kind not in NON_EXCLUSIVE_KINDS:
         # BEGIN IMMEDIATE serialises writers, so this check cannot race; the partial unique index is the backstop
-        existing = s.scalars(select(Job).where(and_(Job.source_id == source_id, Job.state.in_(ACTIVE_STATES), Job.kind != "connection_test"))).first()
+        existing = s.scalars(select(Job).where(and_(Job.source_id == source_id, Job.state.in_(ACTIVE_STATES), Job.kind.not_in(NON_EXCLUSIVE_KINDS)))).first()
         if existing:
             raise ActiveJobExists(existing)
     job = Job(
         id=new_id(), kind=kind, source_id=source_id, trigger=trigger, params=params or {}, requested_by=requested_by,
-        schedule_key=schedule_key, config_revision=src.revision, available_at=utcnow() + timedelta(seconds=delay_seconds),
+        schedule_key=schedule_key, config_revision=src.revision, available_at=utcnow() + timedelta(seconds=delay_seconds), server_key=server_key_of(src.config),
     )  # fmt: skip
     s.add(job)
     s.flush()
