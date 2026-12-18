@@ -368,6 +368,78 @@ class DockerConfig(Strict):
         return self
 
 
+GITLAB_SKIP_TOKENS = ("db", "uploads", "builds", "artifacts", "lfs", "terraform_state", "registry", "pages", "repositories", "packages", "ci_secure_files", "external_diffs")
+
+
+class GitLabConfig(Strict):
+    """GitLab (CE/EE) running in Docker or Docker Compose on the production host, backed up with `gitlab-backup create`.
+    Names and paths are validated here and quoted again at command construction; nothing is taken from the host without validation."""
+
+    type: Literal["gitlab"] = "gitlab"
+    deployment: Literal["docker", "docker-compose"] = "docker"
+    container: str | None = None  # deployment=docker
+    compose_file: str | None = None  # deployment=docker-compose (absolute path on the host)
+    compose_project_directory: str | None = None
+    compose_project: str | None = None
+    compose_service: str | None = None
+    backup_path: str = "/var/opt/gitlab/backups"  # inside the container (gitlab_rails['backup_path'])
+    config_path: str = "/etc/gitlab"  # inside the container: gitlab.rb, gitlab-secrets.json, ssl/, trusted-certs/, ssh host keys
+    strategy: Literal["default", "copy"] = "default"  # copy: STRATEGY=copy (needs temporary space, avoids "file changed as we read it")
+    skip: list[str] = []  # SKIP=... components that are NOT part of the native backup
+    extra_files: list[str] = []  # absolute host paths archived with the configuration (compose file, .env, ...)
+    include_config: bool = True
+    consistency: Literal["none", "quiesce_workers"] = "none"  # quiesce_workers: stop puma+sidekiq during generation (explicit maintenance mode)
+    remove_remote_artifact: bool = True  # remove the generated archive from the GitLab backup directory once it is durably stored
+    backup_timeout_seconds: int = Field(default=6 * 3600, ge=300, le=7 * 86400)
+    transfer_timeout_seconds: int = Field(default=6 * 3600, ge=300, le=7 * 86400)
+    stage_retry_attempts: int = Field(default=3, ge=1, le=10)
+    stage_retry_base_seconds: int = Field(default=30, ge=1, le=3600)
+    acknowledged_dependencies: list[str] = []  # external dependencies the administrator states are protected elsewhere
+
+    @field_validator("container", "compose_project", "compose_service")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        if v is not None and not RES_NAME_RE.match(v):
+            raise ValueError(f"invalid docker name: {v!r}")
+        return v
+
+    @field_validator("compose_file", "compose_project_directory", "backup_path", "config_path")
+    @classmethod
+    def _abs(cls, v: str | None) -> str | None:
+        return None if v is None else _abs_path(v, "path")
+
+    @field_validator("extra_files")
+    @classmethod
+    def _files(cls, v: list[str]) -> list[str]:
+        return [_abs_path(p, "path") for p in v]
+
+    @field_validator("skip")
+    @classmethod
+    def _skip(cls, v: list[str]) -> list[str]:
+        bad = [t for t in v if t not in GITLAB_SKIP_TOKENS]
+        if bad:
+            raise ValueError(f"unknown SKIP component(s) {bad}; allowed: {', '.join(GITLAB_SKIP_TOKENS)}")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate skip components")
+        return v
+
+    @field_validator("acknowledged_dependencies")
+    @classmethod
+    def _deps(cls, v: list[str]) -> list[str]:
+        for d in v:
+            if not re.match(r"^[a-z0-9_-]{1,40}$", d):
+                raise ValueError(f"invalid dependency id {d!r}")
+        return v
+
+    @model_validator(mode="after")
+    def _chk(self) -> GitLabConfig:
+        if self.deployment == "docker" and not self.container:
+            raise ValueError("deployment docker needs `container`")
+        if self.deployment == "docker-compose" and not (self.compose_file and self.compose_service):
+            raise ValueError("deployment docker-compose needs `compose_file` and `compose_service`")
+        return self
+
+
 class ScheduleConfig(Strict):
     enabled: bool = True
     # one or more daily wall-clock times (HH:MM) in `timezone`; the legacy single `time` key is still accepted on input
@@ -453,6 +525,7 @@ class SourceConfig(Strict):
     postgresql: PostgresConfig | None = None
     directories: list[DirectoryConfig] = []
     docker: DockerConfig | None = None
+    application: GitLabConfig | None = None  # application-aware provider (mutually exclusive with the sections above)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
@@ -471,7 +544,10 @@ class SourceConfig(Strict):
         names = [d.name for d in self.directories]
         if len(set(names)) != len(names):
             raise ValueError("duplicate directory names")
-        if self.postgresql is None and not self.directories and self.docker is None:
+        if self.application is not None:
+            if self.postgresql is not None or self.directories or self.docker is not None:
+                raise ValueError("an application source cannot also define postgresql, directories or docker sections; create a separate source")
+        elif self.postgresql is None and not self.directories and self.docker is None:
             raise ValueError("a source needs at least one database, directory or docker section")
         if self.postgresql:
             for db in self.postgresql.databases:

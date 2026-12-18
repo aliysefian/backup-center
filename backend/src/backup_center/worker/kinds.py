@@ -272,6 +272,8 @@ def run_source_preview(ctx: JobContext) -> str:
 
     ctx.set_state("PREFLIGHT")
     cfg = ctx.cfg
+    if cfg.application is not None:
+        return _application_preview(ctx)
     issues: list[dict] = []
     dirs: list[dict] = []
     for d in cfg.directories:
@@ -323,6 +325,30 @@ def run_source_preview(ctx: JobContext) -> str:
                 issues.append({"severity": "error", "code": "postgresql_unreachable", "message": str(e)[:300]})
     ok = not any(i["severity"] == "error" for i in issues)
     ctx.put(result={"ok": ok, "revision": ctx.revision, "directories": dirs, "databases": dbs, "issues": issues})
+    for i in issues:
+        ctx.log("ERROR" if i["severity"] == "error" else "WARNING", f"preview {i['code']}: {i['message']}")
+    return "COMPLETED"
+
+
+def _application_preview(ctx: JobContext) -> str:
+    """Read-only preview of an application source: provider preflight plus what discovery sees (version, backup path, dependencies)."""
+    from ..providers.application.registry import get_provider
+
+    cfg = ctx.cfg
+    ssh = SSHClient(cfg.ssh, should_cancel=ctx.should_cancel)
+    provider = get_provider(cfg.application.type)  # type: ignore[union-attr]
+    issues: list[dict] = []
+    checks = provider.preflight(ssh, cfg, ctx.settings)
+    for c in checks:
+        if not c.ok:
+            issues.append({"severity": c.severity, "code": "preflight", "message": f"{c.name}: {c.detail}"[:400]})
+    found = [d for d in provider.discover(ssh) if d["container"] == (cfg.application.container or d["container"])]  # type: ignore[union-attr]
+    for d in found:
+        for dep in d["external_dependencies"]:
+            if dep["coverage"] != "native":
+                issues.append({"severity": "warning", "code": f"dependency_{dep['coverage']}", "message": f"{dep['name']}: {dep['note']}"[:400]})
+    ok = not any(i["severity"] == "error" for i in issues)
+    ctx.put(result={"ok": ok, "revision": ctx.revision, "directories": [], "databases": [], "issues": issues, "application": found, "checks": [c.as_dict() for c in checks]})
     for i in issues:
         ctx.log("ERROR" if i["severity"] == "error" else "WARNING", f"preview {i['code']}: {i['message']}")
     return "COMPLETED"

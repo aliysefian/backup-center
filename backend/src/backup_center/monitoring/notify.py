@@ -25,10 +25,13 @@ EVENTS = {
     "missing_backup": "error", "low_storage": "warning", "source_unreachable": "error", "repository_corruption": "critical",
     "offsite_replication_failed": "error", "offsite_recovery_failed": "critical", "metadata_backup_stale": "error", "offsite_stale": "error",
     "repeated_warnings": "warning", "shrinking_backup": "error", "recovery_drill_failed": "error", "repository_check_failed": "error",
+    # application-aware backups (info events are off by default)
+    "app_backup_started": "info", "app_generation_failed": "error", "app_transfer_interrupted": "warning", "app_transfer_resumed": "info",
+    "app_remote_state_unknown": "error", "app_config_incomplete": "warning", "app_dependency_missing": "warning", "app_restore_verification_failed": "critical",
 }  # fmt: skip
 
 DEFAULT_POLICY: dict[str, Any] = {
-    "events": {k: (k != "backup_success") for k in EVENTS},
+    "events": {k: (EVENTS[k] != "info") for k in EVENTS},
     "dedup_window_minutes": 360,
     "quiet_hours": {"enabled": False, "start": "22:00", "end": "07:00", "timezone": ""},  # critical alerts are never held back
     "escalate_after_minutes": 0,  # 0 = off; re-notify once when an error/critical alert stays unacknowledged this long

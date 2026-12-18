@@ -65,6 +65,12 @@ def source_checks(cfg: SourceConfig, ssh: SSHClient) -> list[Check]:
     except CommandError as e:
         out.append(Check("ssh authentication + host key", False, str(e)))
         return out  # nothing else can work
+    if cfg.application is not None:  # application-aware source: the provider knows what it needs on the host
+        from ..core.config import get_settings
+        from ..providers.application.registry import get_provider
+
+        out.extend(get_provider(cfg.application.type).preflight(ssh, cfg, get_settings()))
+        return out
     tools = ["rsync", "sha256sum", "xargs", "nice"] + (["pg_dump", "psql", "pg_dumpall"] if cfg.postgresql and cfg.postgresql.mode == "host" else [])
     if (cfg.postgresql and cfg.postgresql.mode == "docker") or cfg.docker:
         tools.append("docker")

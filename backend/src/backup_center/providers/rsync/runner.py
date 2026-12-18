@@ -124,6 +124,7 @@ def pull_files(
     should_cancel: Callable[[], bool] | None = None,
     on_progress: Callable[[int, int | None, float | None], None] | None = None,
     total: int | None = None,
+    timeout: float | None = None,
 ) -> RsyncStats:
     """Fetch exact finalized files (no globbing, no deletion) from the per-job remote staging dir."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -137,11 +138,11 @@ def pull_files(
         if stream == "stdout" and (m := _PROGRESS.match(line)) and on_progress:
             on_progress(_num(m.group(1)), total, _parse_speed(m.group(3)))
 
-    res = run(args, input_data="\n".join(names) + "\n", on_line=on_line, should_cancel=should_cancel)
+    res = run(args, input_data="\n".join(names) + "\n", on_line=on_line, should_cancel=should_cancel, timeout=timeout)
     if res.returncode != 0:
         raise CommandError(
             f"rsync (artifacts) failed (exit {res.returncode}): {res.tail()}", res,
-            transient=res.returncode in (10, 12, 30, 35, 255),
+            transient=res.returncode in (10, 12, 30, 35, 255) or res.timed_out,
         )  # fmt: skip
     return parse_stats(res.stdout)
 
