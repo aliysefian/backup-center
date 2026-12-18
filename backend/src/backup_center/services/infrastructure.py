@@ -17,14 +17,15 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models import InfraResource, InfraServer
+from ..models import InfraDiscoveryRun, InfraResource, InfraServer, Job
 from ..models.base import utcnow
+from ..models.entities import ACTIVE_STATES
 from ..providers.infrastructure.docker import Container, Inventory, safe_part
 
 KIND_PROJECT, KIND_SERVICE, KIND_CONTAINER, KIND_VOLUME, KIND_PG, KIND_DB = "compose_project", "service", "container", "volume", "pg_instance", "pg_database"
@@ -265,3 +266,27 @@ def record_pg_discovery(s: Session, server_id: str, instance_key: str, instance:
             out["removed"].append(row.name)
     s.flush()
     return out
+
+
+def enqueue_due_discoveries(s: Session, now: datetime | None = None) -> list[str]:
+    """Scheduler hook: enqueue a read-only discovery for each server whose scheduled interval has elapsed since its last run.
+    A discovery already running (or a connection source busy with a backup, which does not block discovery) is never duplicated."""
+    from . import jobs as jobsvc
+
+    now = now or utcnow()
+    started: list[str] = []
+    for srv in s.scalars(select(InfraServer)).all():
+        d = srv.discovery or {}
+        if not d.get("scheduled"):
+            continue
+        interval = timedelta(hours=max(int(d.get("interval_hours") or 24), 1))
+        last = s.scalar(select(func.max(InfraDiscoveryRun.started_at)).where(InfraDiscoveryRun.server_id == srv.id))
+        if last is not None and now - last < interval:
+            continue
+        # discovery jobs are exempt from the one-active-job-per-source rule, so look for an open one explicitly (e.g. queued while the worker is down)
+        open_jobs = s.scalars(select(Job).where(Job.kind == "infra_discovery", Job.source_id == srv.connection_source_id, Job.state.in_(ACTIVE_STATES))).all()
+        if any((j.params or {}).get("server_id") == srv.id for j in open_jobs):
+            continue
+        jobsvc.enqueue(s, srv.connection_source_id, kind="infra_discovery", trigger="scheduled", params={"server_id": srv.id}, requested_by="scheduler")
+        started.append(srv.id)
+    return started

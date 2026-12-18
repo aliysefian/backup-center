@@ -234,3 +234,30 @@ def test_run_infra_discovery_job_records_history_and_diff(env, source, monkeypat
         assert s.get(InfraServer, "srv").last_discovery_status == "completed"
         pg = s.scalars(select(InfraResource).where(InfraResource.key == "pg/sport/postgres/1")).one()
         assert pg.attrs["docker"]["tools"]["pg_dump"] == "pg_dump 16.2"
+
+
+def test_scheduled_discovery_enqueues_when_due_and_not_twice(env, source):
+    from datetime import timedelta
+
+    from backup_center.models import Job
+    from backup_center.models.base import utcnow
+
+    with session_scope() as s:
+        infra.ensure_server(s, "off", "Off", source.id)  # not scheduled: never enqueued
+    with session_scope() as s:
+        assert infra.enqueue_due_discoveries(s) == []
+        s.get(InfraServer, "off").discovery = {"scheduled": True, "interval_hours": 6}
+    with session_scope() as s:
+        assert infra.enqueue_due_discoveries(s) == ["off"]
+    with session_scope() as s:
+        assert infra.enqueue_due_discoveries(s) == []  # a discovery is already active
+        j = s.scalars(select(Job).where(Job.kind == "infra_discovery")).one()
+        assert j.trigger == "scheduled"
+        s.delete(j)
+        s.add(InfraDiscoveryRun(server_id="off", started_at=utcnow() - timedelta(hours=1)))
+    with session_scope() as s:
+        assert infra.enqueue_due_discoveries(s) == []  # interval not elapsed
+    with session_scope() as s:
+        s.scalars(select(InfraDiscoveryRun)).one().started_at = utcnow() - timedelta(hours=7)
+    with session_scope() as s:
+        assert infra.enqueue_due_discoveries(s) == ["off"]

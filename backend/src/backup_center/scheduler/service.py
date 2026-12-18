@@ -111,7 +111,10 @@ class Scheduler:
                 src.next_run_at = next_occurrence_of_any(sch.times, sch.timezone, now)
                 src.last_scheduled_at = due
         from ..services import groups as groupsvc
+        from ..services import infrastructure as infrasvc
 
+        with session_scope() as s:
+            out["discoveries_started"] = infrasvc.enqueue_due_discoveries(s)
         out["group_runs_started"] = groupsvc.advance_all()  # Backup Groups: advance running runs, start scheduled ones
         return out
 

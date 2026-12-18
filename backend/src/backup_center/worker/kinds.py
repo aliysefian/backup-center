@@ -281,7 +281,7 @@ def run_app_restore_test(ctx: JobContext) -> str:
 
 def run_restore_test_job(ctx: JobContext) -> str:
     if ctx.cfg.application is not None:
-        raise PermanentFailure("use the application restore verification for GitLab sources (POST /snapshots/{id}/application-restore-test)", "use_application_restore_test")
+        raise PermanentFailure("use the application restore verification for application sources (POST /snapshots/{id}/application-restore-test)", "use_application_restore_test")
     ctx.set_state("RESTORE_TEST")
     with session_scope() as s:
         job = s.get(Job, ctx.job_id)
