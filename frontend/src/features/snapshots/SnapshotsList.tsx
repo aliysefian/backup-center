@@ -16,6 +16,7 @@ import { ErrorPanel } from "@/components/error-panel";
 import { DefaultSkeleton } from "@/components/query-state";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { formatBytes, formatNumber, formatTime, humanize, parseDate, shortId } from "@/lib/format";
+import { ConsistencyChip, VerificationClassChip } from "@/features/applications/classes";
 import { VerificationChips } from "./chips";
 
 const ALL = "all";
@@ -127,6 +128,7 @@ export default function SnapshotsList() {
                         <span className="w-24 tabular-nums text-muted-foreground">{formatNumber(s.file_count)} files</span>
                         <Pill tone={snapshotStatusTone(s.status)}>{humanize(s.status)}</Pill>
                         <VerificationChips snapshot={s} only={["sha256", "archive", "restore"]} />
+                        {s.application && <><ConsistencyChip value={s.consistency_class} /><VerificationClassChip value={s.verification_class} /></>}
                         <span className="ml-auto text-xs text-muted-foreground">{humanize(s.consistency_mode)}</span>
                       </li>
                     ))}

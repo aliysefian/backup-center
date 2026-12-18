@@ -2,7 +2,7 @@ import * as React from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, Camera, CheckCircle2, RotateCw, XCircle, ArrowLeft } from "lucide-react";
-import { cancelJob, isActiveState, retryJob, useJob } from "@/api/queries";
+import { cancelJob, isActiveState, retryJob, useExecution, useJob } from "@/api/queries";
 import type { JobDetail as JobDetailT, Resource, RetentionJobResult } from "@/api/types";
 import { useAuth } from "@/lib/auth";
 import { useJobStream, type StreamEvent } from "@/hooks/useJobStream";
@@ -24,6 +24,7 @@ import { StageStepper } from "./StageStepper";
 import { JobOverview } from "./JobOverview";
 import { LogViewer } from "./LogViewer";
 import { RetentionSummary } from "./RetentionSummary";
+import { ExecutionTimeline } from "@/features/applications/ExecutionTimeline";
 
 const RETRYABLE = ["FAILED", "QUARANTINED", "INTERRUPTED", "CANCELLED"];
 
@@ -50,6 +51,7 @@ export default function JobDetailView() {
   const { can } = useAuth();
   const { toast } = useToast();
   const q = useJob(id);
+  const execQ = useExecution(id, !!q.data && (isActiveState(q.data.state) || q.data.state === "INTERRUPTED"));
   const [confirmCancel, setConfirmCancel] = React.useState(false);
   useDocumentTitle(id ? `Job ${shortId(id)}` : "Job");
 
@@ -184,6 +186,8 @@ export default function JobDetailView() {
           )}
         </CardContent>
       </Card>
+
+      {execQ.data && <ExecutionTimeline execution={execQ.data} jobActive={active} resources={job.resources} />}
 
       {job.kind === "retention" && job.state !== "FAILED" && Array.isArray((job.result as { removed?: unknown } | null)?.removed) && <RetentionSummary result={job.result as unknown as RetentionJobResult} />}
 

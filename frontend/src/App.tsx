@@ -11,6 +11,8 @@ import { ChangePasswordPage } from "./pages/ChangePasswordPage";
 const OverviewPage = React.lazy(() => import("./pages/OverviewPage"));
 const SourcesPage = React.lazy(() => import("./pages/SourcesPage"));
 const SourceWizardPage = React.lazy(() => import("./pages/SourceWizardPage"));
+const GitLabWizardPage = React.lazy(() => import("./pages/GitLabWizardPage"));
+const ApplicationsPage = React.lazy(() => import("./pages/ApplicationsPage"));
 const JobsPage = React.lazy(() => import("./pages/JobsPage"));
 const JobDetailPage = React.lazy(() => import("./pages/JobDetailPage"));
 const SnapshotsPage = React.lazy(() => import("./pages/SnapshotsPage"));
@@ -73,6 +75,8 @@ function RoutedPages() {
       <Route path="/" element={<Protected><OverviewPage /></Protected>} />
       <Route path="/sources" element={<Protected><SourcesPage /></Protected>} />
       <Route path="/sources/new" element={<Protected min="admin"><SourceWizardPage /></Protected>} />
+      <Route path="/sources/new/gitlab" element={<Protected min="admin"><GitLabWizardPage /></Protected>} />
+      <Route path="/applications" element={<Protected><ApplicationsPage /></Protected>} />
       <Route path="/sources/:id/edit" element={<Protected min="admin"><SourceWizardPage /></Protected>} />
       <Route path="/jobs" element={<Protected><JobsPage /></Protected>} />
       <Route path="/jobs/:id" element={<Protected><JobDetailPage /></Protected>} />

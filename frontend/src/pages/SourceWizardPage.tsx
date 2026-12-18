@@ -3,6 +3,7 @@ import { PageHeader } from "@/components/page-header";
 import { QueryState } from "@/components/query-state";
 import { useSource } from "@/api/queries";
 import { SourceWizard } from "@/features/sources/SourceWizard";
+import { GitLabWizard } from "@/features/applications/GitLabWizard";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 
 export default function SourceWizardPage() {
@@ -15,7 +16,7 @@ export default function SourceWizardPage() {
         title={id ? "Edit source" : "Add source"}
         description={<>Guided setup. <Link to="/sources" className="underline">Back to sources</Link></>}
       />
-      {id ? <QueryState q={q}>{(s) => <SourceWizard key={s.id} source={s} />}</QueryState> : <SourceWizard />}
+      {id ? <QueryState q={q}>{(s) => (s.config.application ? <GitLabWizard key={s.id} source={s} /> : <SourceWizard key={s.id} source={s} />)}</QueryState> : <SourceWizard />}
     </div>
   );
 }

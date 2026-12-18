@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ClipboardCheck, Pencil, Play, Plus, PlugZap, Server, Trash2 } from "lucide-react";
+import { Boxes, ClipboardCheck, Pencil, Play, Plus, PlugZap, Server, Trash2 } from "lucide-react";
 import { deleteSource, runBackup, testSource, useSources } from "@/api/queries";
 import type { Source } from "@/api/types";
 import { useAuth } from "@/lib/auth";
@@ -63,7 +63,7 @@ export default function SourcesPage() {
       <PageHeader
         title="Sources"
         description="Production servers backed up over SSH."
-        actions={isAdmin ? <Button asChild><Link to="/sources/new"><Plus /> Add source</Link></Button> : undefined}
+        actions={isAdmin ? <><Button variant="outline" asChild><Link to="/sources/new/gitlab"><Boxes /> Add application backup</Link></Button><Button asChild><Link to="/sources/new"><Plus /> Add source</Link></Button></> : undefined}
       />
       {actionError != null && (
         <div className="mb-3">
@@ -119,7 +119,7 @@ export default function SourcesPage() {
                         <TableCell>{sch.enabled && s.enabled ? <span>{sch.times.join(", ")} <span className="text-muted-foreground">{sch.timezone}</span></span> : <span className="text-muted-foreground">manual only</span>}</TableCell>
                         <TableCell><Time value={s.enabled && sch.enabled ? s.next_run_at : null} tz={sch.timezone} /></TableCell>
                         <TableCell><Time value={s.last_verified_at} /></TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</TableCell>
+                        <TableCell className="whitespace-nowrap text-xs">{s.config.application ? <Pill tone="info">{s.config.application.type === "gitlab" ? "GitLab" : s.config.application.type} application</Pill> : <>{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</>}</TableCell>
                         <TableCell><SecretChips s={s} /></TableCell>
                         <TableCell>
                           <div className="flex justify-end gap-1">

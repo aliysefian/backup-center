@@ -27,6 +27,8 @@ import { useToast } from "@/components/ui/toast";
 import { formatBytes, formatDateTime, formatNumber, humanize, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { VerificationChips } from "./chips";
+import { ReadinessPanel } from "@/features/applications/ReadinessPanel";
+import { ConsistencyChip, VerificationClassChip } from "@/features/applications/classes";
 import { snapshotStatusTone } from "./SnapshotsList";
 
 function Inventory({ snapshotId }: { snapshotId: string }) {
@@ -183,6 +185,12 @@ export default function SnapshotDetailView() {
               <Inventory snapshotId={s.id} />
               <h2 className="mb-1 mt-4">Verification</h2>
               <VerificationChips snapshot={s} />
+              {s.application && (
+                <p className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="snapshot-classes">
+                  <ConsistencyChip value={s.consistency_class} />
+                  <VerificationClassChip value={s.verification_class} />
+                </p>
+              )}
               <h2 className="mb-1 mt-4">Destinations</h2>
               <p className="text-xs">Local storage · {expired ? "expired" : "verified"}</p>
               {(replicas.data?.items ?? []).map((r) => <p key={r.repository_id} className="text-xs">{destinations.data?.find((d) => d.id === r.repository_id)?.name ?? r.repository_id} · {r.state === "COMPLETED" ? `read-back verified · ${r.result?.immutable ? "retention verified" : "immutability unverified"}` : r.state}</p>)}
@@ -191,6 +199,7 @@ export default function SnapshotDetailView() {
               </p>
             </CardContent>
           </Card>
+          {s.application && <div className="mt-3"><ReadinessPanel snapshot={s} /></div>}
         </TabsContent>
         <TabsContent value="files">
           <FileBrowser snapshotId={s.id} canDownload={can("admin")} onExportPath={(p) => { setExportPaths((cur) => (cur ? `${cur}\n${p}` : p)); setExportOpen(true); }} canExport={can("admin")} />
