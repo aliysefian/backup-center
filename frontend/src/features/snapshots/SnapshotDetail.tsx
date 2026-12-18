@@ -27,6 +27,8 @@ import { useToast } from "@/components/ui/toast";
 import { formatBytes, formatDateTime, formatNumber, humanize, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { VerificationChips } from "./chips";
+import { ReadinessPanel } from "@/features/applications/ReadinessPanel";
+import { ConsistencyChip, VerificationClassChip } from "@/features/applications/classes";
 import { snapshotStatusTone } from "./SnapshotsList";
 
 function Inventory({ snapshotId }: { snapshotId: string }) {
@@ -183,6 +185,12 @@ export default function SnapshotDetailView() {
               <Inventory snapshotId={s.id} />
               <h2 className="mb-1 mt-4">Verification</h2>
               <VerificationChips snapshot={s} />
+              {s.application && (
+                <p className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="snapshot-classes">
+                  <ConsistencyChip value={s.consistency_class} />
+                  <VerificationClassChip value={s.verification_class} />
+                </p>
+              )}
               <h2 className="mb-1 mt-4">Destinations</h2>
               <p className="text-xs">Local storage · {expired ? "expired" : "verified"}</p>
               {(replicas.data?.items ?? []).map((r) => <p key={r.repository_id} className="text-xs">{destinations.data?.find((d) => d.id === r.repository_id)?.name ?? r.repository_id} · {r.state === "COMPLETED" ? `read-back verified · ${r.result?.immutable ? "retention verified" : "immutability unverified"}` : r.state}</p>)}
@@ -191,6 +199,7 @@ export default function SnapshotDetailView() {
               </p>
             </CardContent>
           </Card>
+          {s.application && <div className="mt-3"><ReadinessPanel snapshot={s} /></div>}
         </TabsContent>
         <TabsContent value="files">
           <FileBrowser snapshotId={s.id} canDownload={can("admin")} onExportPath={(p) => { setExportPaths((cur) => (cur ? `${cur}\n${p}` : p)); setExportOpen(true); }} canExport={can("admin")} />
@@ -217,6 +226,9 @@ export default function SnapshotDetailView() {
     </div>
   );
 }
+
+/** Application configuration archives hold gitlab-secrets.json, keys and environment files: the API requires an explicit acknowledgement. */
+const isSensitivePath = (p: string | undefined) => /^gitlab\/(gitlab-config\.tar|container-inspect\.json|host-files\.tar)$/.test(p ?? "");
 
 function KV({ k, children }: { k: string; children: React.ReactNode }) {
   return (
@@ -299,7 +311,7 @@ function FileBrowser({ snapshotId, canDownload, canExport, onExportPath }: { sna
                     <TableCell className="hidden font-mono text-[11px] text-muted-foreground sm:table-cell">{e.sha256 ? <span title={e.sha256}>{e.sha256.slice(0, 16)}…</span> : "—"}</TableCell>
                     <TableCell className="text-right">
                       {e.type === "file" && canDownload && e.path && (
-                        <a className={cn("inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-accent")} href={`/api/v1/snapshots/${snapshotId}/download?path=${encodeURIComponent(e.path)}`} aria-label={`Download ${e.name}`} title="Download">
+                        <a className={cn("inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-accent")} href={`/api/v1/snapshots/${snapshotId}/download?path=${encodeURIComponent(e.path)}${isSensitivePath(e.path) ? "&acknowledge_sensitive=true" : ""}`} onClick={(ev) => { if (isSensitivePath(e.path) && !window.confirm("This file contains secrets (configuration, certificates, credentials). The download is audited. Continue?")) ev.preventDefault(); }} aria-label={`Download ${e.name}`} title="Download">
                           <Download className="h-4 w-4" />
                         </a>
                       )}

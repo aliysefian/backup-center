@@ -126,7 +126,14 @@ export interface Snapshot {
     restore_test_passed?: boolean;
     restore_test_status?: VerifyStatus;
   };
+  /** Added by migration 0008. Older snapshots are UNKNOWN / NOT_VERIFIED and are never upgraded retroactively. */
+  consistency_class?: ConsistencyClass;
+  verification_class?: VerificationClass;
+  application?: { provider?: string; name?: string; version?: string | null; edition?: string | null; backup_version?: string | null; deployment_type?: string } | null;
 }
+
+export type ConsistencyClass = "UNKNOWN" | "LIVE_FILE_COPY" | "CRASH_CONSISTENT" | "APPLICATION_NATIVE" | "APPLICATION_QUIESCED";
+export type VerificationClass = "NOT_VERIFIED" | "CHECKSUM_VERIFIED" | "STRUCTURE_VERIFIED" | "RESTORE_VERIFIED" | "VERIFICATION_FAILED";
 
 /* ------------------------------------------------------------------ source config */
 export interface DatabaseConfig {
@@ -216,6 +223,49 @@ export interface ConsistencyConfig {
   snapshot_command: string[];
   snapshot_release_command: string[];
 }
+export interface HookConfig {
+  name: string;
+  argv: string[];
+  timeout_seconds: number;
+  on_failure: "fail" | "warn";
+}
+export interface RestoreVerificationConfig {
+  host_source: string;
+  work_dir: string;
+  image: string | null;
+  pull_image: boolean;
+  memory: string;
+  cpus: number;
+  startup_timeout_seconds: number;
+  restore_timeout_seconds: number;
+  min_free_gb: number;
+  sample_projects: number;
+}
+export interface GitLabConfig {
+  type: "gitlab";
+  deployment: "docker" | "docker-compose";
+  container: string | null;
+  compose_file: string | null;
+  compose_project_directory: string | null;
+  compose_project: string | null;
+  compose_service: string | null;
+  backup_path: string;
+  config_path: string;
+  strategy: "default" | "copy";
+  skip: string[];
+  extra_files: string[];
+  include_config: boolean;
+  consistency: "none" | "quiesce_workers";
+  remove_remote_artifact: boolean;
+  backup_timeout_seconds: number;
+  transfer_timeout_seconds: number;
+  stage_retry_attempts: number;
+  stage_retry_base_seconds: number;
+  acknowledged_dependencies: string[];
+  hooks: Record<string, HookConfig[]>;
+  restore_verification: RestoreVerificationConfig | null;
+  capture_inventory: boolean;
+}
 export interface SourceConfig {
   id: string;
   name: string;
@@ -233,6 +283,7 @@ export interface SourceConfig {
   postgresql: PostgresConfig | null;
   directories: DirectoryConfig[];
   docker?: DockerConfig | null;
+  application?: GitLabConfig | null;
   schedule: ScheduleConfig;
   verification: VerificationConfig;
   retention: RetentionConfig;
@@ -552,4 +603,94 @@ export interface JobLog {
   ts: string;
   level: string;
   message: string;
+}
+
+/* ------------------------------------------------------------------ application-aware backups */
+export type StageName = "preflight" | "lock" | "generate" | "artifacts" | "config" | "transfer" | "verify" | "commit" | "cleanup";
+export interface ExecutionStage {
+  name: StageName;
+  status: "pending" | "running" | "completed" | "failed" | "cancelled";
+  attempts: number;
+  reused: boolean;
+  reuse_count: number;
+  duration_s: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  retry_reason: string | null;
+  error: { code?: string; message?: string; transient?: boolean } | null;
+}
+export interface ExecutionDetail {
+  execution_id: string;
+  job_id: string;
+  source_id: string;
+  provider: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  stages: ExecutionStage[];
+  remote: { generation_runs: number; exit_code: number | null; launched_at: string | null; finished_at: string | null; quiesce_active: boolean; state: "not_started" | "running" | "finished" | "reused" | "failed" | "unknown" };
+  artifacts: { name: string; kind: string; size: number; sha256: string; sensitive: boolean }[];
+  application: { version?: string | null; edition?: string | null; image?: string | null; deployment_type?: string | null };
+  remote_cleaned: boolean;
+}
+export interface ReadinessCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+  severity: "error" | "warning";
+}
+export interface Readiness {
+  snapshot_id: string;
+  status: "ready" | "ready_with_gaps" | "not_ready" | "unknown" | "not_applicable";
+  reason?: string;
+  checks: ReadinessCheck[];
+  prerequisites: string[];
+  instructions: { title: string; commands: string[] }[];
+  backup_name?: string;
+  restore_verification?: { status: string; at: string; duration_s: number | null } | null;
+  source?: string;
+}
+export interface AppOverviewItem {
+  source_id: string;
+  name: string;
+  enabled: boolean;
+  provider: string;
+  deployment: string;
+  application: Snapshot["application"];
+  consistency_class: ConsistencyClass | null;
+  verification_class: VerificationClass | null;
+  last_native_backup: { snapshot_id: string; at: string; size: number } | null;
+  last_verified_backup: { snapshot_id: string; at: string; class: VerificationClass } | null;
+  last_restore_verified: { snapshot_id: string; at: string } | null;
+  last_restore_verification: { status: string; at: string; duration_s: number | null } | null;
+  backup_age_seconds: number | null;
+  rpo_hours: number;
+  rpo_met: boolean;
+  restore_readiness: Readiness["status"];
+  missing_dependencies: { id: string; name: string; coverage: string; note: string }[];
+  local_storage: { ok: boolean; free?: number; total?: number; error?: string };
+  offsite: { repository: string; state: string; error: string | null }[];
+  duration_trend: { job_id: string; at: string; state: string; duration_s: number | null; retries: number }[];
+  retry_frequency: { runs: number; with_retries: number };
+  active: { job_id: string; state: string } | null;
+  next_run_at: string | null;
+}
+export interface DiscoveredInstall {
+  container: string;
+  container_id: string;
+  image: string;
+  edition: string;
+  version: string | null;
+  state: string | null;
+  health: string | null;
+  deployment_type: "docker" | "docker-compose";
+  compose: { project: string; service: string; working_dir: string | null; config_files: string[] } | null;
+  mounts: { type: string; source: string | null; destination: string; name: string | null }[];
+  backup_path: string;
+  backup_path_source: string;
+  config_path: string;
+  disk: { free_bytes?: number; total_bytes?: number };
+  existing_backups: { name: string; size: number; mtime: number | null }[];
+  external_dependencies: { id: string; name: string; coverage: string; evidence: string; note: string }[];
+  runners_detected: string[];
+  suggested_config: Partial<GitLabConfig>;
+  incomplete: string[];
 }

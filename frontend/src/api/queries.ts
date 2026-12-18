@@ -3,6 +3,7 @@ import { api } from "./client";
 import type {
   AppSettings, AuditEntry, Compare, Dashboard, FileListing, Incident, ObjectivesHistory, SourceSetup, StorageHealth, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
   RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
+  AppOverviewItem, ExecutionDetail, Readiness,
 } from "./types";
 import { ACTIVE_STATES } from "./types";
 
@@ -125,3 +126,25 @@ export const testNotification = () => api.post<{ dispatched: boolean }>("/notifi
 export const createUser = (b: { username: string; password: string; role: string }) => api.post<User>("/users", b);
 export const patchUser = (id: string, b: { role?: string; active?: boolean; password?: string }) => api.patch<User>(`/users/${id}`, b);
 export const changePassword = (b: { current_password: string; new_password: string }) => api.post<void>("/auth/change-password", b);
+
+/* application-aware backups */
+export const useApplications = () => useQuery({ queryKey: ["applications"], queryFn: () => api.get<{ items: AppOverviewItem[] }>("/applications"), refetchInterval: 15000 });
+/** Stage timeline of an application job; 404 (a classic job) resolves to null instead of an error. */
+export const useExecution = (jobId: string | undefined, active: boolean) =>
+  useQuery({
+    queryKey: ["execution", jobId],
+    queryFn: async () => {
+      try {
+        return await api.get<ExecutionDetail>(`/jobs/${jobId}/execution`);
+      } catch (e) {
+        if ((e as { status?: number }).status === 404) return null;
+        throw e;
+      }
+    },
+    enabled: !!jobId,
+    refetchInterval: active ? 3000 : false,
+  });
+export const useReadiness = (snapshotId: string | undefined, enabled = true) =>
+  useQuery({ queryKey: ["snapshot", snapshotId, "readiness"], queryFn: () => api.get<Readiness>(`/snapshots/${snapshotId}/recovery-readiness`), enabled: !!snapshotId && enabled, retry: false });
+export const discoverApplications = (sourceId: string) => api.post<Job>(`/sources/${sourceId}/applications/discover`);
+export const startApplicationRestoreTest = (snapshotId: string) => api.post<Job>(`/snapshots/${snapshotId}/application-restore-test`);

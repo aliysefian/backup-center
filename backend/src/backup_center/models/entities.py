@@ -186,6 +186,29 @@ class Snapshot(Base):
     manifest_sha256: Mapped[str | None] = mapped_column(String(64))
     config_revision: Mapped[int] = mapped_column(Integer, default=1)
     expired_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # application-aware backups (migration 0008). Rows created before it keep UNKNOWN / NOT_VERIFIED and are never upgraded.
+    consistency_class: Mapped[str] = mapped_column(String(24), default="UNKNOWN", server_default="UNKNOWN")
+    verification_class: Mapped[str] = mapped_column(String(24), default="NOT_VERIFIED", server_default="NOT_VERIFIED")
+    application: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+
+class ApplicationExecution(Base):
+    """Durable checkpoint of one application-aware backup (one per job). Holds the per-stage state that makes a retry, a worker
+    restart or a lost SSH connection resume instead of regenerating the application backup."""
+
+    __tablename__ = "application_executions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)  # == jobs.id: a job attempt chain is one execution
+    job_id: Mapped[str] = mapped_column(String(36), unique=True)
+    source_id: Mapped[str] = mapped_column(String(63), index=True)
+    provider: Mapped[str] = mapped_column(String(24))
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | completed | failed | cancelled
+    stages: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # name -> {status, attempts, reused, error, ...}
+    remote: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # remote execution handle (dir, pid file, artifact path, ...)
+    artifacts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    info: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # discovery / version / coverage facts
+    remote_cleaned: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
 
 class SnapshotFile(Base):

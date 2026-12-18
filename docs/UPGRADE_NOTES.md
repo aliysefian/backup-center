@@ -58,6 +58,12 @@ previous image.** Backup data (`verified/`, `repositories/`) is never modified b
 * **Restore:** restore the pre-upgrade `metadata.db`; re-enter the policies.
 * **Rollback:** restore the pre-upgrade metadata database and start the previous image. `downgrade()` refuses.
 
+## 0008 application-aware backups
+
+* **Migration:** adds the `application_executions` table (stage checkpoints of application-aware backups) and three columns to `snapshots`: `consistency_class` (default `UNKNOWN`), `verification_class` (default `NOT_VERIFIED`) and `application` (JSON, null). Existing snapshots are not rewritten and keep `UNKNOWN` / `NOT_VERIFIED`: nothing is retroactively classified or marked verified. Existing sources, jobs, schedules, repositories and retention policies are untouched; GitLab sources only exist when an administrator creates one.
+* **Restore:** restore the pre-upgrade `metadata.db`. Snapshots created by GitLab sources after the upgrade then disappear from the inventory (their files stay in the repository); `backup-center admin rebuild-index` re-creates them from the signed manifests.
+* **Rollback:** restore the pre-upgrade metadata database and start the previous image. `downgrade()` refuses. An older image rejects a source saved with an `application` section (strict config validation): delete or disable GitLab sources before rolling back.
+
 ## Releases without a migration
 
 Source completeness checks (`directories[].expectations`), recovery objectives (`objectives`), multiple schedule times

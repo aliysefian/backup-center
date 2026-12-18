@@ -64,17 +64,23 @@ Roles are ordered viewer < operator < admin; each includes the rights of the low
 | Jobs list, details, logs, live events (SSE) | yes | yes | yes |
 | Snapshots list, details, manifest, report, file tree, compare; recovery requests list | yes | yes | yes |
 | Run backup, test connection, cancel job, retry job | no | yes | yes |
+| Discover applications on a source's host (read-only job) | no | yes | yes |
 | Pin/unpin snapshot, verify snapshot, restore-test snapshot, repository check | no | yes | yes |
 | Recovery: validate, restore-test mode | no | yes | yes |
 | Recovery: export; export endpoint; download a snapshot file | no | no | yes |
 | Create/update/delete sources, discover host key, update schedules | no | no | yes |
 | Apply retention | no | no | yes |
+| Application restore verification (isolated restore on a separate host) | no | no | yes |
+| Download or export secret-bearing artifacts (configuration archives): needs `acknowledge_sensitive`, audited | no | no | yes |
+| Application dashboard, execution timeline, recovery readiness | yes | yes | yes |
 | Notification policy: read, change, send test | no | no | yes |
 | Audit log | no | no | yes |
 | Update global defaults | no | no | yes |
 | Manage users (list, create, change role/active/password) | no | no | yes |
 
 Unauthenticated endpoints: `GET /api/v1/health`, `GET /api/v1/readiness` and the login call. The OpenAPI document and Swagger UI (`/api/openapi.json`, `/api/docs`) and `/api/v1/metrics` are answered with 404 by the bundled nginx and are reachable only from the internal Docker network. `/api/v1/metrics` can additionally require a bearer token (`BC_METRICS_TOKEN_FILE`); without it, only network isolation protects it ([OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#monitoring)). An admin cannot demote or disable themselves.
+
+Application-aware (GitLab) sources require the SSH user to run Docker, which is root-equivalent on that host; see [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md#11-permissions-and-security). Hooks are administrator-defined argv lists and are audited (`hook.execute`).
 
 Viewers can see source configuration (hosts, user names, secret file paths, hook commands) but never secret contents.
 

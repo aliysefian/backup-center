@@ -109,6 +109,8 @@ def _validate_assignments(s: Session, assignments: dict[str, list[str]]) -> None
         allowed = {d.name for d in cfg.directories} | {d.name for d in (cfg.postgresql.databases if cfg.postgresql else [])}
         if cfg.postgresql and cfg.postgresql.backup_globals:
             allowed.add("globals")
+        if cfg.application:  # artifact names of the application provider
+            allowed |= {"gitlab-backup.tar", "gitlab-config.tar", "container-inspect.json", "host-files.tar"}
         if not names or any(name != "*" and name not in allowed for name in names):
             raise HTTPException(422, f"invalid resource assignment for {source_id}")
 

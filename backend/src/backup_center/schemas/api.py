@@ -131,6 +131,9 @@ class SnapshotOut(ORM):
     status: str
     consistency_mode: str
     verification: dict[str, Any]
+    consistency_class: str = "UNKNOWN"
+    verification_class: str = "NOT_VERIFIED"
+    application: dict[str, Any] | None = None
 
 
 class SourceIn(BaseModel):
@@ -164,6 +167,7 @@ class VerifyIn(BaseModel):
 
 class ExportIn(BaseModel):
     resources: list[str] = Field(default_factory=list, description="paths inside the snapshot; empty = entire snapshot")
+    acknowledge_sensitive: bool = Field(False, description="required when the export includes secret-bearing files (application configuration archives)")
 
 
 class RecoveryIn(BaseModel):
@@ -171,6 +175,7 @@ class RecoveryIn(BaseModel):
     resources: list[str] = Field(default_factory=list)
     mode: str = Field("export", pattern="^(export|restore_test|production_restore)$")
     confirm: str | None = None
+    acknowledge_sensitive: bool = Field(False, description="required when an export includes secret-bearing files (application configuration archives)")
 
 
 class RepoCheckIn(BaseModel):

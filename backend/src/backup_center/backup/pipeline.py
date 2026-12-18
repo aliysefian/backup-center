@@ -141,6 +141,14 @@ class Run:
     docker_paused: list[str] = field(default_factory=list)
     docker_stopped: list[str] = field(default_factory=list)
     expectation_findings: list[Finding] = field(default_factory=list)
+    # application-aware backups (providers/application/runner.py) fill these before calling stage_commit; classic runs leave them unset
+    guarantees: str | None = None
+    consistency_label: str | None = None
+    consistency_class: str | None = None
+    verification_class: str | None = None
+    manifest_extra: dict[str, Any] | None = None
+    verification_extra: dict[str, Any] | None = None
+    application: dict[str, Any] | None = None
 
 
 def _cfg_dir(cfg: SourceConfig, name: str) -> DirectoryConfig:
@@ -151,6 +159,10 @@ def _cfg_dir(cfg: SourceConfig, name: str) -> DirectoryConfig:
 def execute_backup(ctx: JobContext) -> str:
     """Returns the terminal state (COMPLETED | COMPLETED_WITH_WARNINGS). Raises on failure."""
     s, cfg = ctx.settings, ctx.cfg
+    if cfg.application is not None:
+        from ..providers.application.runner import execute_application_backup  # local import: the runner imports this module
+
+        return execute_application_backup(ctx)
     ssh = SSHClient(cfg.ssh, should_cancel=ctx.should_cancel)
     job_dir = s.staging_dir / cfg.id / ctx.job_id
     run = Run(
@@ -827,14 +839,23 @@ def stage_commit(run: Run) -> str:
         "restore_test_passed": has_db and restore_ok,
         "restore_test_status": "not_applicable" if not has_db else ("passed" if restore_ok else ("not_tested" if not run.restore_results else "failed")),
     }
+    if run.verification_extra:
+        verification.update(run.verification_extra)
     if run.expectation_findings:  # only present when something was found, so clean manifests are unchanged
         suspect = any(f.suspect for f in run.expectation_findings)
         verification["expectations"] = {"status": "suspect" if suspect else "note", "findings": [f.as_dict() for f in run.expectation_findings]}
     warnings = list(ctx.warnings)
+    consistency_label = run.consistency_label or cfg.consistency.mode
+    guarantees = run.guarantees or GUARANTEES[cfg.consistency.mode]
+    consistency_class = run.consistency_class or ("LIVE_FILE_COPY" if cfg.consistency.mode == "best_effort" else "UNKNOWN")
+    verification_class = run.verification_class or (
+        "RESTORE_VERIFIED" if has_db and restore_ok and run.restore_results else "CHECKSUM_VERIFIED" if verification["checksum_passed"] and run.files else "NOT_VERIFIED"
+    )
     manifest = mf.build_manifest(
-        job_id=ctx.job_id, source_id=cfg.id, created_at=started, consistency_mode=cfg.consistency.mode,
-        guarantees=GUARANTEES[cfg.consistency.mode], config_revision=ctx.revision, files=run.files,
+        job_id=ctx.job_id, source_id=cfg.id, created_at=started, consistency_mode=consistency_label,
+        guarantees=guarantees, config_revision=ctx.revision, files=run.files,
         verification=verification, resources=resources, storage_mode=st.storage_mode, warnings=warnings,
+        extra={"consistency_class": consistency_class, "verification_class": verification_class, **(run.manifest_extra or {})},
     )  # fmt: skip
     size = sum(f["size_bytes"] for f in run.files)
     if dest.exists():  # crash-resume: already published by a previous attempt
@@ -878,7 +899,8 @@ def stage_commit(run: Run) -> str:
         snap = Snapshot(
             id=snap_id, source_id=cfg.id, job_id=ctx.job_id, created_at=started, storage_mode=st.storage_mode, restic_snapshot_id=restic_id,
             verified_path=rel, logical_size=size, file_count=len(run.files), status="verified" if final == "COMPLETED" else "verified_with_warnings",
-            consistency_mode=cfg.consistency.mode, verification=verification, manifest_sha256=manifest_sha, config_revision=ctx.revision,
+            consistency_mode=consistency_label, verification=verification, manifest_sha256=manifest_sha, config_revision=ctx.revision,
+            consistency_class=consistency_class, verification_class=verification_class, application=run.application,
         )  # fmt: skip
         s.add(snap)
         s.flush()
@@ -911,7 +933,7 @@ def _report(run: Run, manifest: dict, size: int, rel: str) -> dict:
         "source_name": ctx.cfg.name,
         "created_at": manifest["created_at"],
         "finished_at": ctx.now().isoformat(),
-        "consistency": {"mode": ctx.cfg.consistency.mode, "guarantees": GUARANTEES[ctx.cfg.consistency.mode]},
+        "consistency": {"mode": run.consistency_label or ctx.cfg.consistency.mode, "guarantees": run.guarantees or GUARANTEES[ctx.cfg.consistency.mode]},
         "storage": {"mode": ctx.settings.storage_mode, "verified_path": rel, "host_backup_root": ctx.settings.host_backup_root},
         "logical_size_bytes": size,
         "file_count": len(run.files),
@@ -929,6 +951,7 @@ def _report(run: Run, manifest: dict, size: int, rel: str) -> dict:
         "warnings": list(ctx.warnings),
         "stage_durations_s": durations,
         **transitions,
+        **({"application": run.manifest_extra} if run.manifest_extra else {}),
         "notes": [
             "A restore test proves the data can be loaded into an empty PostgreSQL database. It does not validate production roles, ownership, privileges or full application recovery; see docs/RESTORE_GUIDE.md.",
         ],

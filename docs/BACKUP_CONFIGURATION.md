@@ -63,9 +63,11 @@ sources:
 | `ssh` | object | required | below |
 | `postgresql` | object | none | optional |
 | `directories` | list | `[]` | optional |
+| `docker` | object | none | optional: Docker volumes, bind mounts and configuration (see below) |
+| `application` | object | none | optional: application-aware backup, currently GitLab. **Exclusive**: a source with `application` cannot also have `postgresql`, `directories` or `docker`. See [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md) |
 | `schedule`, `verification`, `retention`, `consistency` | objects | defaults below | |
 
-At least one of `postgresql` or a directory is required. Directory names must be unique. Every `media_references[].directory` must name a directory of the same source.
+At least one of `postgresql`, a directory, a `docker` section or an `application` section is required. Directory names must be unique. Every `media_references[].directory` must name a directory of the same source.
 
 ### `ssh`
 
@@ -204,6 +206,55 @@ docker:
   exclude_bind_paths: [/srv/app/secrets]
   consistency: pause
 ```
+
+### `application` (GitLab)
+
+Backs GitLab up with its own tool (`gitlab-backup create`) while it keeps running. Every field, the stages, retry and resume behaviour, consistency and verification classes, hooks and restore verification are explained in [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md#3-field-reference). Minimal examples:
+
+```yaml
+sources:
+  - id: gitlab-prod
+    name: GitLab production
+    ssh: {host: 203.0.113.20, username: backup-reader, private_key_path: /run/secrets/sources/gitlab_key, known_hosts_path: /run/secrets/sources/gitlab_known_hosts}
+    application:
+      type: gitlab
+      deployment: docker            # docker | docker-compose
+      container: gitlab             # deployment: docker
+      backup_path: /var/opt/gitlab/backups   # inside the container
+      strategy: copy                # default | copy (copy avoids "file changed as we read it", needs temporary space)
+      skip: []                      # SKIP= components: db uploads builds artifacts lfs terraform_state registry pages repositories packages ci_secure_files external_diffs
+      extra_files: [/opt/gitlab/docker-compose.yml, /opt/gitlab/.env]
+      consistency: none             # none = GitLab stays online | quiesce_workers = explicit maintenance window
+    schedule: {times: ["03:00"], timezone: Asia/Tehran}
+    retention: {daily: 3, weekly: 0, monthly: 0, yearly: 0}
+    objectives: {rpo_hours: 30}
+```
+
+```yaml
+    application:                    # Docker Compose variant
+      type: gitlab
+      deployment: docker-compose
+      compose_file: /opt/gitlab/docker-compose.yml
+      compose_service: gitlab
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `deployment` | `docker` | `docker` or `docker-compose` |
+| `container` / `compose_file` + `compose_service` (+ `compose_project`, `compose_project_directory`) | none | how to reach the GitLab container; validated names and absolute paths |
+| `backup_path` | `/var/opt/gitlab/backups` | backup directory **inside the container** |
+| `config_path` | `/etc/gitlab` | configuration directory inside the container |
+| `strategy` | `default` | `copy` = `STRATEGY=copy` |
+| `skip` | `[]` | components excluded from the native backup |
+| `include_config`, `extra_files` | `true`, `[]` | capture `gitlab.rb`, `gitlab-secrets.json`, certificates, SSH host keys and extra host files |
+| `consistency` | `none` | `none` or `quiesce_workers` |
+| `remove_remote_artifact` | `true` | remove the archive from GitLab's backup directory after durable storage |
+| `backup_timeout_seconds`, `transfer_timeout_seconds` | 21600 | stage time limits |
+| `stage_retry_attempts`, `stage_retry_base_seconds` | 3, 30 | in-run retries of transient failures, exponential backoff |
+| `acknowledged_dependencies` | `[]` | external dependencies protected elsewhere |
+| `capture_inventory` | `true` | record row counts / sample project paths for restore validation |
+| `hooks` | `{}` | lifecycle commands, see [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md#9-hooks) |
+| `restore_verification` | none | optional isolated restore test on another host |
 
 ### `schedule`
 
