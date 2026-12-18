@@ -52,10 +52,12 @@ def list_members(path: Path, should_cancel: Callable[[], bool] | None = None, *,
 
 
 def read_member(path: Path, member: str, should_cancel: Callable[[], bool] | None = None) -> str | None:
-    res = run(["tar", "-xOf", str(path), "--", member], timeout=300, should_cancel=should_cancel)
-    if not res.ok or len(res.stdout) > MAX_MEMBER_BYTES:
-        return None
-    return res.stdout
+    """One small member streamed to memory (never to disk). Archives written with `tar -C dir .` name it `./<member>`."""
+    for name in (member, "./" + member):
+        res = run(["tar", "-xOf", str(path), "--", name], timeout=300, should_cancel=should_cancel)
+        if res.ok and len(res.stdout) <= MAX_MEMBER_BYTES:
+            return res.stdout
+    return None
 
 
 def _has(top: set[str], member: str) -> bool:

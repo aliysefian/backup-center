@@ -41,7 +41,8 @@ class Host:
         self.launches = 0
         self.removed: list[str] = []
         self.launch_result, self.launch_error = launch, launch_error
-        self.container_procs = container_procs or []
+        self.container_procs = container_procs or []  # list of answers for successive `docker top` calls (the last one repeats)
+        self.archive_complete = False
         self.artifact_size = artifact_size
         self.log = "Dumping database ... done\n"
         self.stopped: list[str] = []
@@ -92,7 +93,8 @@ def gx(env, monkeypatch):
 
         def exec_shell(self, script, **kw):
             self.cmds.append([script])
-            return SimpleNamespace(ok=True, stdout="", returncode=0, tail=lambda n=0: "")
+            ok = host_ref[0].archive_complete if " tar -tf " in script else True
+            return SimpleNamespace(ok=ok, stdout="", returncode=0 if ok else 2, tail=lambda n=0: "")
 
     host_ref: list[Host] = []
 
@@ -101,7 +103,11 @@ def gx(env, monkeypatch):
         c = cfg.model_copy(update={"application": cfg.application.model_copy(update=app)}) if app else cfg
         monkeypatch.setattr(remote, "probe", host.probe)
         monkeypatch.setattr(remote, "launch_generation", host.launch)
-        monkeypatch.setattr(remote, "container_runs", lambda ssh, cid, needle=None: host.container_procs)
+        def runs(ssh, cid, needle=None):
+            seq = host.container_procs
+            return (seq.pop(0) if len(seq) > 1 else seq[0]) if seq else []
+
+        monkeypatch.setattr(remote, "container_runs", runs)
         monkeypatch.setattr(remote, "tail_log", lambda ssh, d, n=15: host.log)
         monkeypatch.setattr(remote, "resolve_container", lambda ssh, a: "gitlab")
         job = SimpleNamespace(check_cancel=lambda: None, log=lambda *a, **k: None, warn=lambda m: warnings.append(m))
@@ -146,6 +152,32 @@ def test_failed_generation_is_reported_with_hint_and_not_retried(gx):
     with pytest.raises(gp.GitLabBackupFailed) as e:
         P.create_backup(ctx)
     assert "strategy: copy" in str(e.value) and host.launches == 1
+
+
+def test_dead_process_with_complete_archive_is_reused_not_regenerated(gx):
+    host = Host([{"state": "dead"}])
+    host.archive_complete = True
+    ctx, _, warnings = gx.make(host)
+    out = P.create_backup(ctx)
+    assert host.launches == 0 and out["exit_code"] is None and any("relying on archive verification" in w for w in warnings)
+
+
+def test_killed_docker_client_while_gitlab_keeps_running_is_followed(gx):
+    """The wrapper reports exit 137 (docker client killed / SSH lost) but the backup process is still alive in the container."""
+    host = Host([{"state": "finished", "exit_code": 137}, {"state": "finished", "exit_code": 137}])
+    host.container_procs = [["pid 77 rake gitlab:backup:create BACKUP=" + NAME], ["pid 77 rake gitlab:backup:create BACKUP=" + NAME], []]
+    host.archive_complete = True
+    ctx, _, warnings = gx.make(host)
+    P.create_backup(ctx)
+    assert host.launches == 0 and any("exit code 137" in w for w in warnings)
+
+
+def test_killed_docker_client_without_archive_is_a_failure(gx):
+    host = Host([{"state": "finished", "exit_code": 137}])
+    ctx, _, _ = gx.make(host)
+    with pytest.raises(gp.GitLabBackupFailed):
+        P.create_backup(ctx)
+    assert host.launches == 0
 
 
 def test_dead_process_removes_partial_archive_then_regenerates(gx):

@@ -220,15 +220,18 @@ class GitLabProvider(ApplicationBackupProvider):
         target = Target(app)
         argv = remote.generation_argv(target, name)
         quiesce = app.consistency == "quiesce_workers"
-        deadline_s = app.backup_timeout_seconds
+        path = f"{app.backup_path.rstrip('/')}/{name}{ARTIFACT_SUFFIX}"
 
         def probe() -> dict[str, Any]:
+            """Host state, reconciled with what is really running in the container: the wrapper (and its docker client) can be gone
+            or killed while GitLab's own process keeps going, so a missing/failed wrapper is only trusted when the container agrees."""
             last: Exception | None = None
             for i in range(5):
                 try:
                     st = remote.probe(ssh, exec_dir, name)
-                    if st["state"] in ("dead", "nostart") and remote.container_runs(ssh, cid, name):
-                        return {"state": "running", "orphan_in_container": True}
+                    if st["state"] in ("dead", "nostart") or (st["state"] == "finished" and st.get("exit_code") != 0):
+                        if remote.container_runs(ssh, cid, name):
+                            return {"state": "running", "orphan_in_container": True}
                     return st
                 except CommandError as e:
                     last = e
@@ -242,13 +245,33 @@ class GitLabProvider(ApplicationBackupProvider):
         launched = False
         while True:
             state = st["state"]
-            if state == "finished":
-                break
             if state == "running":
-                ctx.log("INFO", "a generation for this execution is already running on the host: waiting for it (no second backup is started)")
-                break
-            rem = store.get()["remote"]
-            requested = rem.get("launch_requested_at")
+                st = self._wait_running(ctx, probe, app.backup_timeout_seconds, exec_dir, st)
+                if quiesce:
+                    self._end_quiesce(ctx, cid)
+                continue
+            if state == "finished":
+                code = st.get("exit_code")
+                if code == 75:
+                    raise RemoteBackupActive("another GitLab backup holds the remote lock on the host")
+                if code == 0:
+                    break
+                log_tail = remote.tail_log(ssh, exec_dir, 20)
+                if self._archive_ready(ctx, target, path):
+                    ctx.warn(f"the docker client of the backup ended with exit code {code}, but the archive is complete: relying on archive verification")
+                    break
+                hint = " Hint: 'file changed as we read it' means live files changed while GitLab archived them; set application.strategy: copy." if "file changed as we read it" in log_tail else ""
+                raise GitLabBackupFailed(f"gitlab-backup exited with code {code}: {log_tail[-800:]}{hint}")
+            if state == "dead":
+                if self._archive_ready(ctx, target, path):
+                    ctx.warn("the backup process ended without reporting a result, but the archive is complete: relying on archive verification")
+                    st = {"state": "finished", "exit_code": None}
+                    break
+                ctx.warn("an earlier generation of this execution ended without a result and left no usable archive: its partial archive is removed and the backup is generated again")
+                self._remove_artifact(ssh, app, cid, name)
+                ssh.exec_shell(f"rm -f -- {shlex.quote(exec_dir)}/pid {shlex.quote(exec_dir)}/exit", check=False, timeout=30)
+                store.merge("remote", generation_runs=int(store.get()["remote"].get("generation_runs", 0)) + 1)
+            requested = store.get()["remote"].get("launch_requested_at")
             if state == "nostart" and requested:
                 age = (now() - datetime.fromisoformat(requested)).total_seconds()
                 if age < NOSTART_GRACE_SECONDS:
@@ -257,62 +280,62 @@ class GitLabProvider(ApplicationBackupProvider):
                     ctx.job.check_cancel()
                     st = probe()
                     continue
-            if state == "dead":
-                ctx.warn("an earlier generation of this execution ended without a result (process gone): its partial archive is removed and the backup is generated again")
-                self._remove_artifact(ssh, app, cid, name)
-                ssh.exec_shell(f"rm -f -- {shlex.quote(exec_dir)}/pid {shlex.quote(exec_dir)}/exit", check=False, timeout=30)
-                store.merge("remote", generation_runs=int(rem.get("generation_runs", 0)) + 1)
             if launched:
                 raise RemoteStateUnknown("the GitLab backup was started but its state cannot be confirmed; not starting another one")
             if quiesce:
                 self._begin_quiesce(ctx, cid)
-            store.merge("remote", launch_requested_at=now().isoformat(), generation_runs=int(store.get()["remote"].get("generation_runs", 0)) + (1 if state != "dead" else 0))
+            rem = store.get()["remote"]
+            store.merge("remote", launch_requested_at=now().isoformat(), generation_runs=int(rem.get("generation_runs", 0)) + (1 if state != "dead" else 0))
             ctx.log("INFO", f"starting GitLab backup (BACKUP={name}) on the host, detached from the SSH session")
             try:
                 res = remote.launch_generation(ssh, argv, exec_dir, remote.lock_path(ctx.cfg.ssh.remote_tmp_dir, ctx.cfg.id))
             except CommandError as e:
-                if e.transient:
-                    launched = True  # the host may have started it: reconcile instead of starting again
-                    sleep(10)
-                    st = probe()
-                    continue
-                raise
+                if not e.transient:
+                    raise
+                launched = True  # the host may have started it: reconcile instead of starting again
+                sleep(10)
+                st = probe()
+                continue
             if res == "locked":
                 raise RemoteBackupActive("another GitLab backup holds the remote lock on the host")
-            if res == "unconfirmed":
-                launched = True
+            launched = launched or res == "unconfirmed"
             store.merge("remote", launched_at=now().isoformat())
             st = probe()
-            if st["state"] == "nostart" and not launched:
-                launched = True
-        started = store.get()["remote"].get("launched_at") or now().isoformat()
+            launched = launched or st["state"] == "nostart"
+        if quiesce:
+            self._end_quiesce(ctx, cid)
+        store.merge("remote", exit_code=st.get("exit_code"), finished_at=now().isoformat())
+        r = ssh.exec(target.container_argv("stat", "-c", "%s", path), check=False, timeout=60)
+        if not r.ok or not r.stdout.strip().isdigit() or int(r.stdout.strip()) <= 0:
+            raise GitLabBackupFailed(f"gitlab-backup reported success but {path} does not exist or is empty: {remote.tail_log(ssh, exec_dir, 20)[-400:]}")
+        store.merge("remote", container_artifact=path)
+        return {"exit_code": st.get("exit_code"), "container_artifact": path, "size": int(r.stdout.strip())}
+
+    def _wait_running(self, ctx: ProviderContext, probe: Any, limit: int, exec_dir: str, st: dict[str, Any]) -> dict[str, Any]:
+        started = ctx.store.get()["remote"].get("launched_at") or ctx.store.get()["remote"].get("launch_requested_at") or now().isoformat()
+        if st.get("orphan_in_container"):
+            ctx.log("INFO", "the GitLab backup of this execution is running inside the container (its host-side wrapper is gone): waiting for it")
+        else:
+            ctx.log("INFO", "a generation for this execution is already running on the host: waiting for it (no second backup is started)")
         while st["state"] == "running":
             ctx.job.check_cancel()
             elapsed = (now() - datetime.fromisoformat(started)).total_seconds()
-            if elapsed > deadline_s:
-                raise GitLabBackupFailed(f"the GitLab backup is still running after {int(elapsed)}s (limit {deadline_s}s); it was left running and will be reconciled by the next run")
-            tail = remote.tail_log(ssh, exec_dir, 3).splitlines()
+            if elapsed > limit:
+                raise GitLabBackupFailed(f"the GitLab backup is still running after {int(elapsed)}s (limit {limit}s); it was left running and will be reconciled by the next run")
+            tail = remote.tail_log(ctx.ssh, exec_dir, 3).splitlines()
             ctx.log("INFO", f"GitLab backup running ({int(elapsed)}s)" + (f": {tail[-1][:200]}" if tail else ""))
             sleep(POLL_SECONDS)
             st = probe()
-        if quiesce:
-            self._end_quiesce(ctx, cid)
-        code = st.get("exit_code")
-        if st["state"] != "finished":
-            raise RemoteStateUnknown(f"unexpected remote state {st['state']!r} after generation")
-        log_tail = remote.tail_log(ssh, exec_dir, 20)
-        store.merge("remote", exit_code=code, finished_at=now().isoformat())
-        if code == 75:
-            raise RemoteBackupActive("another GitLab backup holds the remote lock on the host")
-        if code != 0:
-            hint = (" Hint: 'file changed as we read it' means live files changed while GitLab archived them; set application.strategy: copy." if "file changed as we read it" in log_tail else "")
-            raise GitLabBackupFailed(f"gitlab-backup exited with code {code}: {log_tail[-800:]}{hint}")
-        path = f"{app.backup_path.rstrip('/')}/{name}{ARTIFACT_SUFFIX}"
-        r = ssh.exec(target.container_argv("stat", "-c", "%s", path), check=False, timeout=60)
-        if not r.ok or not r.stdout.strip().isdigit() or int(r.stdout.strip()) <= 0:
-            raise GitLabBackupFailed(f"gitlab-backup reported success but {path} does not exist or is empty: {log_tail[-400:]}")
-        store.merge("remote", container_artifact=path)
-        return {"exit_code": 0, "container_artifact": path, "size": int(r.stdout.strip())}
+        return st
+
+    def _archive_ready(self, ctx: ProviderContext, target: Target, path: str) -> bool:
+        """The archive of this execution exists and is structurally complete (`tar -tf` reads every header)."""
+        r = ctx.ssh.exec(target.container_argv("stat", "-c", "%s", path), check=False, timeout=60)
+        if not (r.ok and r.stdout.strip().isdigit() and int(r.stdout.strip()) > 0):
+            return False
+        argv = target.container_argv("tar", "-tf", path)
+        res = ctx.ssh.exec_shell(" ".join(shlex.quote(a) for a in argv) + " >/dev/null", check=False, timeout=3600)
+        return bool(res.ok)
 
     # ------------------------------------------------------------------------------------------------ quiesce
     def _service_state(self, ssh: SSHClient, app: GitLabConfig, svc: str) -> bool:
