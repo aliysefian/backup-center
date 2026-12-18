@@ -679,3 +679,60 @@ def test_classic_restore_test_is_not_used_for_application_sources(fx):
     with pytest.raises(PermanentFailure) as e:
         kinds.run_restore_test_job(ctx)
     assert e.value.code == "use_application_restore_test"
+
+
+def test_snapshot_index_rebuild_restores_classes_and_application(fx):
+    """After losing metadata.db the index is rebuilt from the signed manifests, including consistency / verification classes."""
+    from backup_center.services import bootstrap
+
+    _jid, sid = _backup(fx)
+    with session_scope() as s:
+        s.query(SnapshotFile).delete()
+        s.query(Snapshot).delete()
+    out = bootstrap.rebuild_snapshot_index(fx["st"])
+    assert out["imported"] == 1 and out["rejected"] == []
+    with session_scope() as s:
+        snap = s.scalars(select(Snapshot)).one()
+        assert snap.consistency_class == "APPLICATION_NATIVE" and snap.verification_class == "STRUCTURE_VERIFIED"
+        assert snap.application["provider"] == "gitlab" and snap.application["version"] == "17.5.2" and snap.application["execution_id"] == _jid
+        assert {f.resource for f in s.scalars(select(SnapshotFile))} == {"gitlab-backup.tar", "gitlab-config.tar"}
+    assert sid != snap.id  # a new row, same signed content
+
+
+def test_scheduler_and_duplicate_protection_work_for_application_sources(fx):
+    """Scheduled GitLab backups use the same queue: one job per source, no duplicates from a second tick or a second leader."""
+    from datetime import timedelta
+
+    from backup_center.models import Source
+    from backup_center.models.base import utcnow
+    from backup_center.scheduler.service import Scheduler
+
+    sch = Scheduler()
+    assert sch.tick()["enqueued"] == []
+    with session_scope() as s:
+        s.get(Source, "gitlab").next_run_at = utcnow() - timedelta(minutes=2)
+    r = sch.tick()
+    assert len(r["enqueued"]) == 1
+    assert Scheduler().tick()["enqueued"] == []
+    with session_scope() as s:
+        job = s.get(Job, r["enqueued"][0])
+        assert job.kind == "backup" and job.trigger == "scheduled"
+        with pytest.raises(jobsvc.ActiveJobExists):  # a manual run while one is queued/running is refused
+            jobsvc.enqueue(s, "gitlab")
+
+
+def test_retention_keeps_the_last_good_application_backup_when_a_later_run_fails(fx):
+    """A failed replacement backup never removes the previous valid one: failed runs create no snapshot, and retention keeps the newest."""
+    from backup_center.services import retention as retsvc
+
+    _jid, sid = _backup(fx)
+    FakeProvider.fail_generation = True
+    ctx = claim(fx["cfg"])
+    with pytest.raises(PermanentFailure):
+        app_runner.execute_application_backup(ctx)
+    with session_scope() as s:
+        jobsvc.transition(s, s.get(Job, ctx.job_id), "FAILED", "failed")
+    pv = retsvc.preview(fx["st"], "gitlab")
+    assert [k["id"] for k in pv["keep"]] == [sid] and pv["remove"] == []
+    with session_scope() as s:
+        assert s.get(Snapshot, sid).status in ("verified", "verified_with_warnings")  # not expired
