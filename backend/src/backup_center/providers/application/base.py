@@ -147,6 +147,11 @@ class ApplicationBackupProvider(ABC):
         Return False to run the stage again; the default trusts the checkpoint."""
         return True
 
+    def recovery_inventory(self, ctx: ProviderContext) -> dict[str, Any]:
+        """Read-only facts about the live application (row counts, sample project paths) recorded for later restore validation.
+        Optional: an empty dict means 'not available'."""
+        return {}
+
     @abstractmethod
     def verify(self, ctx: ProviderContext, local: dict[str, Path]) -> VerificationReport:
         """Structural verification of the transferred artifacts (checksums were already compared by the runner)."""

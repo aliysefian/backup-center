@@ -147,6 +147,32 @@ def pull_files(
     return parse_stats(res.stdout)
 
 
+def push_files(
+    ssh: SSHConfig,
+    local_dir: Path,
+    names: list[str],
+    remote_dir: str,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+    on_progress: Callable[[int, int | None, float | None], None] | None = None,
+    timeout: float | None = None,
+) -> RsyncStats:
+    """Copy exact local files to a directory on a *restore host* (never to a production source). Resumable, no deletion, no globbing."""
+    args = [
+        "rsync", "-t", "--partial", "--partial-dir=.rsync-partial", "--stats", "--no-human-readable", "--protect-args", "--timeout=300",
+        "-e", rsh_command(ssh), "--info=progress2", "--outbuf=L", "--files-from=-", "--", str(local_dir).rstrip("/") + "/", f"{ssh.username}@{ssh.host}:{remote_dir.rstrip('/')}/",
+    ]  # fmt: skip
+
+    def on_line(stream: str, line: str) -> None:
+        if stream == "stdout" and (m := _PROGRESS.match(line)) and on_progress:
+            on_progress(_num(m.group(1)), None, _parse_speed(m.group(3)))
+
+    res = run(args, input_data="\n".join(names) + "\n", on_line=on_line, should_cancel=should_cancel, timeout=timeout)
+    if res.returncode != 0:
+        raise CommandError(f"rsync (push) failed (exit {res.returncode}): {res.tail()}", res, transient=res.returncode in (10, 12, 30, 35, 255) or res.timed_out)
+    return parse_stats(res.stdout)
+
+
 _LIST = re.compile(r"^([-dlcbps][rwxsStT-]{9})\s+([\d,]+)\s+(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d)\s(.*)$")
 
 

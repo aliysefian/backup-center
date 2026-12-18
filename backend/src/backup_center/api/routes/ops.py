@@ -102,6 +102,10 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
         if rt and rt.details:
             durs = [r.get("duration_s") or r.get("restore_duration_s") for r in rt.details.get("results", [])]
             observed_rto = round(sum(d for d in durs if d), 1) if any(durs) else None
+        if observed_rto is None and cfg.application is not None:  # application sources: the isolated restore verification is the RTO measurement
+            arv = s.scalars(select(Verification).where(Verification.source_id == src.id, Verification.kind == "app_restore_test", Verification.status == "passed").order_by(Verification.started_at.desc()).limit(1)).first()
+            if arv and (arv.details or {}).get("duration_s"):
+                observed_rto = float(arv.details["duration_s"])
         rto_target = cfg.objectives.rto_minutes
         if last is None:
             protection = "unprotected"

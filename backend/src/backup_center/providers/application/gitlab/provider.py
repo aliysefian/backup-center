@@ -162,6 +162,11 @@ class GitLabProvider(ApplicationBackupProvider):
     def prepare(self, ctx: ProviderContext) -> dict[str, Any]:
         app: GitLabConfig = ctx.app
         orphans = self._sweep_orphans(ctx)
+        if "inventory_before" not in ctx.store.get()["info"]:
+            try:
+                ctx.store.merge("info", inventory_before=self.recovery_inventory(ctx))
+            except CommandError as e:
+                ctx.log("INFO", f"inventory before the backup not available: {str(e)[:120]}")
         remote.ensure_dir(ctx.ssh, ctx.remote_dir)
         ctx.store.merge("remote", remote_dir=ctx.remote_dir, name=backup_name(ctx.execution_id), lock=remote.lock_path(ctx.cfg.ssh.remote_tmp_dir, ctx.cfg.id))
         cid = remote.resolve_container(ctx.ssh, app)
@@ -209,6 +214,28 @@ class GitLabProvider(ApplicationBackupProvider):
             cleaned.append(ex["id"])
             ctx.log("INFO", f"cleaned remote leftovers of finished execution {ex['id']}")
         return cleaned
+
+    # ------------------------------------------------------------------------------------------------ inventory
+    INVENTORY_SQL = "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM projects), (SELECT count(*) FROM issues), (SELECT count(*) FROM merge_requests)"
+    SAMPLE_SQL = "SELECT r.path FROM projects p JOIN routes r ON r.source_id = p.id AND r.source_type = 'Project' ORDER BY p.id LIMIT {n}"
+
+    def recovery_inventory(self, ctx: ProviderContext) -> dict[str, Any]:
+        """Row counts and a few project paths straight from GitLab's database (`gitlab-psql`, read-only SELECTs). Names only; no content."""
+        app: GitLabConfig = ctx.app
+        if not app.capture_inventory:
+            return {}
+        n = app.restore_verification.sample_projects if app.restore_verification else 3
+        base = ["gitlab-psql", "-d", "gitlabhq_production", "-t", "-A", "-F", "|", "-c"]
+        r = ctx.ssh.exec(Target(app).container_argv(*base, self.INVENTORY_SQL), check=False, timeout=120)
+        parts = r.stdout.strip().split("|") if r.ok else []
+        if len(parts) != 4 or not all(p.strip().isdigit() for p in parts):
+            return {}
+        inv: dict[str, Any] = {"counts": dict(zip(("users", "projects", "issues", "merge_requests"), (int(p) for p in parts), strict=True)), "at": now().isoformat()}
+        if n:
+            r = ctx.ssh.exec(Target(app).container_argv(*base, self.SAMPLE_SQL.format(n=int(n))), check=False, timeout=120)
+            paths = [ln.strip() for ln in r.stdout.splitlines() if re.fullmatch(r"[A-Za-z0-9_./-]{1,255}", ln.strip())] if r.ok else []
+            inv["sample_projects"] = paths
+        return inv
 
     # ------------------------------------------------------------------------------------------------ generation
     def create_backup(self, ctx: ProviderContext) -> dict[str, Any]:

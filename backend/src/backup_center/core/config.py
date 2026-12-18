@@ -371,6 +371,80 @@ class DockerConfig(Strict):
 GITLAB_SKIP_TOKENS = ("db", "uploads", "builds", "artifacts", "lfs", "terraform_state", "registry", "pages", "repositories", "packages", "ci_secure_files", "external_diffs")
 
 
+HOOK_EVENTS = ("before_backup", "after_generation", "before_transfer", "after_verification", "on_failure", "on_cancel", "after_storage")
+
+
+class HookConfig(Strict):
+    """An administrator-defined command run on the production host at a lifecycle event. argv only (never a shell string), absolute
+    executable path, bounded runtime. Only administrators can save a source, so untrusted users can never define one."""
+
+    name: str
+    argv: list[str]
+    timeout_seconds: int = Field(default=60, ge=1, le=3600)
+    on_failure: Literal["fail", "warn"] = "fail"  # events on_failure / on_cancel / after_storage can only warn
+
+    @field_validator("name")
+    @classmethod
+    def _n(cls, v: str) -> str:
+        if not RES_NAME_RE.match(v):
+            raise ValueError("invalid hook name")
+        return v
+
+    @field_validator("argv")
+    @classmethod
+    def _argv(cls, v: list[str]) -> list[str]:
+        if not v or not v[0].startswith("/"):
+            raise ValueError("hook commands must use an absolute executable path")
+        if len(v) > 32 or any(("\x00" in a or "\n" in a or len(a) > 1024) for a in v):
+            raise ValueError("invalid hook argument")
+        return v
+
+
+class RestoreVerificationConfig(Strict):
+    """Optional Level 3: restore a backup into a throwaway GitLab on a SEPARATE host. The host is another registered source (its SSH
+    credentials and pinned host key are reused); it must not be the production host or share its Docker engine."""
+
+    host_source: str
+    work_dir: str = "/var/lib/bc-restore"
+    image: str | None = None  # full image reference (e.g. a registry mirror); default gitlab/gitlab-<edition>:<version>-<edition>.0
+    pull_image: bool = True
+    memory: str = "6g"
+    cpus: float = Field(default=2.0, ge=0.5, le=64)
+    startup_timeout_seconds: int = Field(default=1800, ge=60, le=6 * 3600)
+    restore_timeout_seconds: int = Field(default=7200, ge=60, le=48 * 3600)
+    min_free_gb: int = Field(default=20, ge=1, le=100000)
+    sample_projects: int = Field(default=3, ge=0, le=10)
+
+    @field_validator("host_source")
+    @classmethod
+    def _hs(cls, v: str) -> str:
+        if not ID_RE.match(v):
+            raise ValueError("host_source must be a source id")
+        return v
+
+    @field_validator("work_dir")
+    @classmethod
+    def _wd(cls, v: str) -> str:
+        v = _abs_path(v, "work_dir").rstrip("/")
+        if not re.match(r"^/[A-Za-z0-9_./-]+$", v) or v.count("/") < 2:
+            raise ValueError("work_dir must be an absolute path of at least two components made of [A-Za-z0-9_./-]")
+        return v
+
+    @field_validator("memory")
+    @classmethod
+    def _mem(cls, v: str) -> str:
+        if not re.match(r"^[1-9][0-9]{0,4}[mg]$", v):
+            raise ValueError("memory must look like 6g or 4096m")
+        return v
+
+    @field_validator("image")
+    @classmethod
+    def _img(cls, v: str | None) -> str | None:
+        if v is not None and not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,200}$", v):
+            raise ValueError("invalid image reference")
+        return v
+
+
 class GitLabConfig(Strict):
     """GitLab (CE/EE) running in Docker or Docker Compose on the production host, backed up with `gitlab-backup create`.
     Names and paths are validated here and quoted again at command construction; nothing is taken from the host without validation."""
@@ -395,6 +469,9 @@ class GitLabConfig(Strict):
     stage_retry_attempts: int = Field(default=3, ge=1, le=10)
     stage_retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     acknowledged_dependencies: list[str] = []  # external dependencies the administrator states are protected elsewhere
+    hooks: dict[str, list[HookConfig]] = {}  # event -> commands (see HOOK_EVENTS)
+    restore_verification: RestoreVerificationConfig | None = None  # optional Level 3 (isolated restore on another host)
+    capture_inventory: bool = True  # read-only row counts / sample project paths from GitLab's database, used to validate a restore
 
     @field_validator("container", "compose_project", "compose_service")
     @classmethod
@@ -421,6 +498,16 @@ class GitLabConfig(Strict):
             raise ValueError(f"unknown SKIP component(s) {bad}; allowed: {', '.join(GITLAB_SKIP_TOKENS)}")
         if len(set(v)) != len(v):
             raise ValueError("duplicate skip components")
+        return v
+
+    @field_validator("hooks")
+    @classmethod
+    def _hooks(cls, v: dict[str, list[HookConfig]]) -> dict[str, list[HookConfig]]:
+        for event, items in v.items():
+            if event not in HOOK_EVENTS:
+                raise ValueError(f"unknown hook event {event!r}; allowed: {', '.join(HOOK_EVENTS)}")
+            if len(items) > 5 or len({h.name for h in items}) != len(items):
+                raise ValueError(f"at most 5 uniquely named hooks per event ({event})")
         return v
 
     @field_validator("acknowledged_dependencies")

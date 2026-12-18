@@ -11,6 +11,7 @@ execution: completed stages are validated and reused, so the application backup 
 from __future__ import annotations
 
 import shutil
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,7 +21,8 @@ from ...backup import pipeline
 from ...backup.pipeline import IntegrityFailure, PermanentFailure, Run, TransientFailure
 from ...backup.preflight import local_checks
 from ...core.db import session_scope
-from ...models import Job, Snapshot
+from ...core.logging import redact
+from ...models import AuditLog, Job, Snapshot
 from ...storage.layout import verified_rel_path
 from ...verification.checksums import sha256_file
 from ...worker.context import JobCancelled, JobContext
@@ -69,6 +71,9 @@ def execute_application_backup(ctx: JobContext) -> str:
     runner = StageRunner(ctx, store, attempts=app.stage_retry_attempts, base_delay=app.stage_retry_base_seconds)
     run = Run(ctx=ctx, ssh=ssh, job_dir=job_dir, mirror_root=st.staging_dir / cfg.id / "_mirror", remote_dir=remote_dir, password=None)
     job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not store.get()["info"].get("start_notified"):
+        store.merge("info", start_notified=True)
+        _notify(ctx, "app_backup_started", "GitLab backup started", f"execution {execution_id}")
     final: str | None = None
     try:
         existing = _existing_snapshot_state(ctx.job_id)
@@ -84,6 +89,40 @@ def execute_application_backup(ctx: JobContext) -> str:
     except BaseException as e:
         _on_failure(ctx, provider, pctx, store, e)
         raise
+
+
+def _hook(ctx: JobContext, pctx: ProviderContext, store: ExecutionStore, event: str) -> None:
+    """Run the administrator's hooks of one lifecycle event, once per execution (a resumed run does not repeat them)."""
+    hooks = pctx.app.hooks.get(event) or []
+    done = list(store.get()["info"].get("hooks_done") or [])
+    for h in hooks:
+        key = f"{event}/{h.name}"
+        if key in done:
+            continue
+        ctx.log("INFO", f"hook {key}: running {h.argv[0]} (limit {h.timeout_seconds}s)")
+        t0 = time.monotonic()
+        try:
+            res = pctx.ssh.exec(h.argv, timeout=h.timeout_seconds, check=False)
+            ok, code, tail = res.ok, res.returncode, res.tail(400)
+            transient = res.timed_out or res.returncode == 255
+        except CommandError as e:
+            ok, code, tail, transient = False, -1, str(e)[:400], bool(e.transient)
+        tail = redact(tail)
+        dur = round(time.monotonic() - t0, 1)
+        with session_scope() as s:
+            s.add(AuditLog(actor="system", action="hook.execute", target=f"{ctx.cfg.id}:{key}", detail={"job": ctx.job_id, "exit_code": code, "ok": ok, "duration_s": dur}))
+        ctx.log("INFO" if ok else "ERROR", f"hook {key}: exit {code} in {dur}s" + ("" if ok else f": {tail}"))
+        if ok:
+            done.append(key)
+            store.merge("info", hooks_done=done)
+            continue
+        if h.on_failure == "fail" and event not in ("on_failure", "on_cancel", "after_storage"):
+            if transient:
+                raise TransientStageError(f"hook {key} could not complete (connection or timeout): {tail}")
+            raise PermanentFailure(f"hook {key} failed (exit {code}): {tail}", "hook_failed")
+        ctx.warn(f"hook {key} failed (exit {code}) and its policy is to continue")
+        done.append(key)
+        store.merge("info", hooks_done=done)
 
 
 def _published(ctx: JobContext) -> bool:
@@ -110,8 +149,11 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
     runner.run("preflight", lambda: _preflight(ctx, provider, pctx, resuming), job_state="PREFLIGHT")
     # 2 lock: per-source exclusivity is the job queue's unique index; the remote flock is taken by the detached wrapper itself
     runner.run("lock", lambda: provider.prepare(pctx), job_state="SOURCE_PREPARATION")
+    _hook(ctx, pctx, store, "before_backup")
     # 3 generate (reconciling: never starts a second generation for this execution)
     runner.run("generate", lambda: provider.create_backup(pctx), reuse=reuse("generate"), job_state="SOURCE_PREPARATION")
+    _hook(ctx, pctx, store, "after_generation")
+
     # 4 artifacts: exactly the archive named after this execution
     def artifacts() -> dict[str, Any]:
         arts = provider.discover_artifacts(pctx)
@@ -126,6 +168,15 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
         arts = provider.capture_configuration(pctx)
         keep = [a for a in store.get()["artifacts"] if a["kind"] == "application_archive"]
         store.set_artifacts(keep + [a.as_dict() for a in arts])
+        try:
+            inv = provider.recovery_inventory(pctx)
+        except CommandError as e:
+            inv = {}
+            ctx.log("INFO", f"inventory after the backup not available: {str(e)[:120]}")
+        if inv:
+            store.merge("info", inventory_after=inv)
+        else:
+            ctx.warn("row counts of the live GitLab could not be read: a later restore verification can only check that the restore succeeds, not the amount of restored data")
         return {"artifacts": [a.name for a in arts]}
 
     runner.run("config", config, reuse=reuse("config"))
@@ -133,10 +184,18 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
     for a in arts:
         ctx.declare_resource(_resource_kind(a), a.name, a.kind == "application_archive")
         ctx.update_resource(_resource_kind(a), a.name, bytes_total=a.size, details={"source_sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))})
+    _hook(ctx, pctx, store, "before_transfer")
     # 6 transfer (resumable; per-artifact checkpoint)
-    runner.run("transfer", lambda: _transfer(ctx, pctx, store, arts), job_state="FILE_TRANSFER", attempts=pctx.app.stage_retry_attempts)
+    if store.stage("transfer").get("status") == "failed":
+        _notify(ctx, "app_transfer_resumed", "GitLab backup transfer resumed", "the transfer continues from the artifacts already generated; no new backup is generated")
+    try:
+        runner.run("transfer", lambda: _transfer(ctx, pctx, store, arts), job_state="FILE_TRANSFER", attempts=pctx.app.stage_retry_attempts)
+    except TransientFailure as e:
+        _notify(ctx, "app_transfer_interrupted", "GitLab backup transfer interrupted", f"{e}. The generated backup is kept and the transfer is retried without generating a new one.")
+        raise
     # 7 verify
     runner.run("verify", lambda: _verify(ctx, provider, pctx, store, arts), job_state="ARCHIVE_VERIFICATION", retry=False, reuse=lambda r: False)
+    _hook(ctx, pctx, store, "after_verification")
 
 
 def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, resuming: bool) -> dict[str, Any]:
@@ -272,6 +331,7 @@ def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageR
         "consistency": {"class": desc["consistency_class"], "atomic_snapshot": desc["atomic_snapshot"], "guarantee": run.guarantees},
         "artifacts": [{"name": a.name, "kind": a.kind, "size": a.size, "sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))} for a in arts],
         "configuration_coverage": cov,
+        "recovery_inventory": {"before": info.get("inventory_before") or {}, "after": info.get("inventory_after") or {}},
         "external_dependencies": desc["external_dependencies"],
         "skipped_components": desc["skipped_components"],
         "recovery_requirements": desc["recovery_requirements"],
@@ -288,6 +348,12 @@ def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageR
         return {"final": box["final"]}
 
     runner.run("commit", commit, job_state="REPOSITORY_COMMIT", retry=False, reuse=lambda r: False)
+    missing = [d for d in desc["external_dependencies"] if d["coverage"] != "native" and not d.get("acknowledged")]
+    if missing:
+        ctx.warn("external dependencies without backup coverage: " + ", ".join(d["name"] for d in missing))
+        _notify(ctx, "app_dependency_missing", "GitLab external dependencies are not covered", "; ".join(f"{d['name']} ({d['coverage']})" for d in missing),
+                key=f"app_dependency_missing:{ctx.cfg.id}:{','.join(sorted(d['id'] for d in missing))}")
+    _hook(ctx, pctx, store, "after_storage")
     return box["final"]
 
 
@@ -317,8 +383,18 @@ def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Prov
     if resumable:
         return
     store.mark("cancelled" if cancelled else "failed")
-    if isinstance(e, PermanentFailure) and e.code in ("remote_state_unknown",):
-        _notify(ctx, "app_remote_state_unknown", "GitLab backup state unknown", str(e))
+    if isinstance(e, PermanentFailure):
+        specific = {"remote_state_unknown": ("app_remote_state_unknown", "GitLab backup state unknown"), "gitlab_backup_failed": ("app_generation_failed", "GitLab native backup failed")}.get(e.code)
+        if specific:
+            _notify(ctx, specific[0], specific[1], str(e))
+            e.notified = True  # type: ignore[attr-defined]  # the worker then skips its generic backup_failed notification
+        elif e.code == "preflight_source" and "source disk space" in str(e):
+            _notify(ctx, "low_storage", "Not enough disk space on the GitLab host", str(e))
+            e.notified = True  # type: ignore[attr-defined]
+    try:
+        _hook(ctx, pctx, store, "on_cancel" if cancelled else "on_failure")
+    except Exception as he:  # noqa: BLE001
+        ctx.log("WARNING", f"{'on_cancel' if cancelled else 'on_failure'} hook did not run: {type(he).__name__}")
     _tidy_remote(ctx, provider, pctx, store)
 
 
@@ -342,11 +418,12 @@ def _tidy_remote(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Pro
         ctx.log("INFO", f"remote leftovers kept for the next run's reconciliation: {type(e).__name__}")
 
 
-def _notify(ctx: JobContext, event: str, title: str, body: str) -> None:
+def _notify(ctx: JobContext, event: str, title: str, body: str, *, key: str | None = None) -> None:
+    """One notification per execution and event (the dedup key contains the job id), never for each transient retry."""
     from ...monitoring import notify
 
     try:
-        notify.notify(event, f"{title}: {ctx.cfg.name}", f"Job {ctx.job_id}: {body}", source_id=ctx.cfg.id, dedup_key=f"{event}:{ctx.cfg.id}:{ctx.job_id}")
+        notify.notify(event, f"{title}: {ctx.cfg.name}", f"Job {ctx.job_id}: {body}", source_id=ctx.cfg.id, dedup_key=key or f"{event}:{ctx.cfg.id}:{ctx.job_id}")
     except Exception:  # noqa: BLE001
         ctx.log("WARNING", f"notification {event} could not be sent")
 

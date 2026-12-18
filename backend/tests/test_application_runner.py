@@ -14,7 +14,7 @@ from sqlalchemy import select
 from backup_center.backup.pipeline import IntegrityFailure, PermanentFailure, TransientFailure
 from backup_center.core.config import SourceConfig
 from backup_center.core.db import session_scope
-from backup_center.models import ApplicationExecution, Snapshot, SnapshotFile
+from backup_center.models import ApplicationExecution, Job, Snapshot, SnapshotFile
 from backup_center.providers.application import registry
 from backup_center.providers.application import runner as app_runner
 from backup_center.providers.application.base import ApplicationBackupProvider, Check, ProviderCapabilities, RemoteArtifact, VerificationReport
@@ -361,3 +361,321 @@ def test_stage_errors_are_redacted(fx):
     with pytest.raises(TransientFailure):
         sr.run("transfer", lambda: (_ for _ in ()).throw(TransientStageError("failed with password=hunter2supersecret")), attempts=1)
     assert "hunter2supersecret" not in str(store.stage("transfer"))
+
+
+# ---------------------------------------------------------------------------------------------- hooks and notifications
+@pytest.fixture()
+def hooks(fx, monkeypatch):
+    """Configure hooks on the source and capture notifications + executed hook commands."""
+    from types import SimpleNamespace
+
+    from backup_center.monitoring import notify
+    from backup_center.providers.ssh.client import SSHClient
+
+    cfg = SourceConfig.model_validate({**CFG, "application": {**CFG["application"], "hooks": {
+        "before_backup": [{"name": "pause-cron", "argv": ["/usr/local/bin/pause-cron", "--now"], "timeout_seconds": 30}],
+        "after_generation": [{"name": "optional", "argv": ["/usr/local/bin/ping"], "on_failure": "warn"}],
+        "after_storage": [{"name": "done", "argv": ["/usr/local/bin/done"]}],
+        "on_failure": [{"name": "alert", "argv": ["/usr/local/bin/alert"]}],
+    }}})
+    with session_scope() as s:
+        upsert_source(s, cfg, "t")
+    ran: list[list[str]] = []
+    result = {"rc": 0, "fail": set()}
+
+    def fake_exec(self, argv, **kw):
+        ran.append(list(argv))
+        rc = 3 if argv[0] in result["fail"] else 0
+        return SimpleNamespace(ok=rc == 0, returncode=rc, timed_out=False, tail=lambda n=0: "hook said no password=hunter2hunter2" if rc else "")
+
+    monkeypatch.setattr(SSHClient, "exec", fake_exec)
+    sent: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(notify, "notify", lambda event, title, body, **kw: sent.append((event, kw.get("dedup_key", ""), body)) or True)
+    return SimpleNamespace(cfg=cfg, ran=ran, fail=result["fail"], sent=sent)
+
+
+def test_hooks_run_in_order_once_and_are_audited(fx, hooks):
+    ctx = claim(hooks.cfg)
+    app_runner.execute_application_backup(ctx)
+    assert [a[0] for a in hooks.ran] == ["/usr/local/bin/pause-cron", "/usr/local/bin/ping", "/usr/local/bin/done"]
+    from backup_center.models import AuditLog
+
+    with session_scope() as s:
+        rows = s.scalars(select(AuditLog).where(AuditLog.action == "hook.execute")).all()
+        assert len(rows) == 3 and {r.detail["ok"] for r in rows} == {True}
+
+
+def test_blocking_hook_failure_fails_the_run_and_runs_on_failure_hook(fx, hooks):
+    hooks.fail.add("/usr/local/bin/pause-cron")
+    ctx = claim(hooks.cfg)
+    with pytest.raises(PermanentFailure) as e:
+        app_runner.execute_application_backup(ctx)
+    assert e.value.code == "hook_failed" and "hunter2hunter2" not in str(e.value)  # secrets in hook output are masked
+    assert FakeProvider.generated == 0  # before_backup guards the generation
+    assert "/usr/local/bin/alert" in [a[0] for a in hooks.ran]  # the on_failure hook ran
+
+
+def test_warn_policy_hook_failure_does_not_fail_the_run(fx, hooks):
+    hooks.fail.add("/usr/local/bin/ping")
+    ctx = claim(hooks.cfg)
+    final = app_runner.execute_application_backup(ctx)
+    assert final == "COMPLETED_WITH_WARNINGS"
+
+
+def test_hooks_are_not_repeated_on_resume(fx, hooks):
+    fx["calls"]["fail_pulls"] = 10
+    ctx = claim(hooks.cfg)
+    with pytest.raises(TransientFailure):
+        app_runner.execute_application_backup(ctx)
+    fx["calls"]["fail_pulls"] = 0
+    app_runner.execute_application_backup(new_attempt(hooks.cfg, ctx.job_id))
+    assert [a[0] for a in hooks.ran].count("/usr/local/bin/pause-cron") == 1
+
+
+def test_transfer_interruption_is_notified_once_and_resume_is_announced(fx, hooks):
+    fx["calls"]["fail_pulls"] = 10
+    ctx = claim(hooks.cfg)
+    with pytest.raises(TransientFailure):
+        app_runner.execute_application_backup(ctx)
+    interrupted = [e for e in hooks.sent if e[0] == "app_transfer_interrupted"]
+    assert len(interrupted) == 1 and interrupted[0][1].endswith(ctx.job_id)  # dedup key per execution
+    fx["calls"]["fail_pulls"] = 0
+    app_runner.execute_application_backup(new_attempt(hooks.cfg, ctx.job_id))
+    assert [e[0] for e in hooks.sent].count("app_transfer_resumed") == 1
+    assert [e[0] for e in hooks.sent].count("app_backup_started") == 1  # not again for the resumed attempt
+    dep = [e for e in hooks.sent if e[0] == "app_dependency_missing"]
+    assert len(dep) == 1 and "External Redis" in dep[0][2]
+
+
+def test_generation_failure_sends_one_specific_event_and_marks_it_notified(fx, hooks):
+    FakeProvider.fail_generation = True
+    ctx = claim(hooks.cfg)
+    with pytest.raises(PermanentFailure) as e:
+        app_runner.execute_application_backup(ctx)
+    assert [x[0] for x in hooks.sent if x[0].startswith("app_gen")] == ["app_generation_failed"] and e.value.notified  # worker will not send backup_failed again
+
+
+# ---------------------------------------------------------------------------------------------- API
+def _backup(fx):
+    ctx = claim(fx["cfg"])
+    final = app_runner.execute_application_backup(ctx)
+    with session_scope() as s:
+        jobsvc.transition(s, s.get(Job, ctx.job_id), final, "finished (test)")  # what the worker does after execute_backup returns
+    with session_scope() as s:
+        return ctx.job_id, s.scalar(select(Snapshot.id).where(Snapshot.job_id == ctx.job_id))
+
+
+def test_api_exposes_classes_execution_and_dashboard(fx, client):
+    from conftest import login
+
+    jid, sid = _backup(fx)
+    login(client, "viewer")
+    snap = client.get(f"/api/v1/snapshots/{sid}").json()
+    assert snap["consistency_class"] == "APPLICATION_NATIVE" and snap["verification_class"] == "STRUCTURE_VERIFIED" and snap["application"]["version"] == "17.5.2"
+    ex = client.get(f"/api/v1/jobs/{jid}/execution").json()
+    assert [s["name"] for s in ex["stages"]] == ["preflight", "lock", "generate", "artifacts", "config", "transfer", "verify", "commit", "cleanup"]
+    assert all(s["status"] == "completed" for s in ex["stages"]) and ex["remote"]["generation_runs"] >= 0
+    assert {a["name"]: a["sensitive"] for a in ex["artifacts"]} == {"gitlab-backup.tar": False, "gitlab-config.tar": True}
+    assert client.get("/api/v1/jobs/nonexistent/execution").status_code == 404
+    dash = client.get("/api/v1/applications").json()["items"]
+    assert len(dash) == 1
+    d = dash[0]
+    assert d["source_id"] == "gitlab" and d["verification_class"] == "STRUCTURE_VERIFIED" and d["rpo_met"] is True
+    assert d["last_restore_verified"] is None and d["last_restore_verification"] is None  # a transfer is not a proven restore
+    assert [m["id"] for m in d["missing_dependencies"]] == ["external-redis"] and d["restore_readiness"] == "ready_with_gaps"
+    assert len(d["duration_trend"]) == 1
+
+
+def test_recovery_readiness_lists_gaps_and_instructions(fx, client):
+    from conftest import login
+
+    _jid, sid = _backup(fx)
+    login(client, "viewer")
+    r = client.get(f"/api/v1/snapshots/{sid}/recovery-readiness").json()
+    assert r["status"] == "ready_with_gaps"
+    names = {c["name"]: c for c in r["checks"]}
+    assert names["manifest signature"]["ok"] and names["gitlab-secrets.json in backup"]["ok"] and not names["restore verification (level 3)"]["ok"]
+    assert "not performed" in names["restore verification (level 3)"]["detail"]
+    assert "gitlab/gitlab-ce:17.5.2-ce.0" in r["prerequisites"][0]
+    cmds = [c for step in r["instructions"] for c in step["commands"]]
+    assert any(c.startswith("docker exec -it <container> gitlab-backup restore BACKUP=bc") for c in cmds) and "gitlab-ctl stop puma" in " ".join(cmds)
+    # a classic snapshot is not an application backup
+    assert client.get("/api/v1/snapshots/nope/recovery-readiness").status_code == 404
+
+
+def test_missing_secrets_make_a_backup_not_ready(fx, client, monkeypatch):
+    from conftest import login
+
+    def verify(self, ctx, local):
+        from backup_center.providers.application.gitlab import verify as v
+
+        rep = v.verify_application_archive(local["gitlab-backup.tar"], [], None)
+        rep.facts["configuration_coverage"] = {"included": True, "complete": False, "items": {"gitlab.rb": True, "gitlab-secrets.json": False}, "missing": ["gitlab-secrets.json"]}
+        return rep
+
+    monkeypatch.setattr(FakeProvider, "verify", verify)
+    _jid, sid = _backup(fx)
+    login(client, "viewer")
+    r = client.get(f"/api/v1/snapshots/{sid}/recovery-readiness").json()
+    assert r["status"] == "not_ready"
+    assert any(c["name"] == "gitlab-secrets.json in backup" and not c["ok"] and "decrypt" in c["detail"] for c in r["checks"])
+    with session_scope() as s:
+        assert "configuration backup is incomplete" in " ".join(s.get(Job, _jid).warnings)
+
+
+def test_sensitive_downloads_need_admin_and_acknowledgement(fx, client):
+    from conftest import login
+
+    _jid, sid = _backup(fx)
+    p = "gitlab/gitlab-config.tar"
+    login(client, "viewer")
+    assert client.get(f"/api/v1/snapshots/{sid}/download", params={"path": p, "acknowledge_sensitive": True}).status_code == 403
+    client.cookies.clear()
+    login(client, "admin")
+    r = client.get(f"/api/v1/snapshots/{sid}/download", params={"path": p})
+    assert r.status_code == 409 and "secrets" in r.json()["error"]["message"]
+    r = client.get(f"/api/v1/snapshots/{sid}/download", params={"path": p, "acknowledge_sensitive": True})
+    assert r.status_code == 200 and r.content[:1] != b""
+    assert client.get(f"/api/v1/snapshots/{sid}/download", params={"path": "gitlab/gitlab-backup.tar"}).status_code == 200  # the archive itself is not flagged
+    from backup_center.models import AuditLog
+
+    with session_scope() as s:
+        assert s.scalars(select(AuditLog).where(AuditLog.action == "snapshot.download_sensitive")).first() is not None
+    h = login(client, "admin")
+    assert client.post(f"/api/v1/snapshots/{sid}/export", json={"resources": []}, headers=h).status_code == 409  # whole-snapshot export includes the secrets
+    assert client.post(f"/api/v1/snapshots/{sid}/export", json={"resources": ["gitlab/gitlab-backup.tar"]}, headers=h).status_code == 202
+
+
+def test_discovery_and_restore_test_permissions(fx, client):
+    from conftest import login
+
+    viewer = login(client, "viewer")
+    assert client.post("/api/v1/sources/gitlab/applications/discover", headers=viewer).status_code == 403
+    client.cookies.clear()
+    op = login(client, "op")
+    r = client.post("/api/v1/sources/gitlab/applications/discover", headers=op)
+    assert r.status_code == 202 and r.json()["kind"] == "app_discovery"
+    assert client.post("/api/v1/sources/missing/applications/discover", headers=op).status_code == 404
+    client.cookies.clear()
+    admin = login(client, "admin")
+    # restore verification is optional: without configuration it says so instead of pretending
+    with session_scope() as s:
+        s.query(Job).filter(Job.kind == "app_discovery").delete()
+    _jid, sid = _backup(fx)
+    r = client.post(f"/api/v1/snapshots/{sid}/application-restore-test", headers=admin)
+    assert r.status_code == 409 and "not configured" in r.json()["error"]["message"] and "not been performed" in r.json()["error"]["message"]
+    client.cookies.clear()
+    op = login(client, "op")
+    assert client.post(f"/api/v1/snapshots/{sid}/application-restore-test", headers=op).status_code == 403
+
+
+def test_application_source_can_be_created_through_the_api(env, client, tmp_path):
+    import subprocess
+
+    from conftest import login
+
+    key = tmp_path / "k"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)  # noqa: S603, S607
+    admin = login(client, "admin")
+    body = {
+        "config": {"id": "gl2", "name": "GitLab 2", "ssh": {"host": "gl2.example.com", "username": "ali"}, "application": {"type": "gitlab", "deployment": "docker", "container": "gitlab"}},
+        "private_key": key.read_text(), "known_hosts": "gl2.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+    }
+    r = client.post("/api/v1/sources", json=body, headers=admin)
+    assert r.status_code == 201, r.text
+    assert r.json()["config"]["application"]["container"] == "gitlab" and r.json()["secrets"]["private_key_present"]
+    bad = {**body, "config": {**body["config"], "id": "gl3", "application": {"type": "gitlab", "deployment": "docker", "container": "x; reboot"}}}
+    assert client.post("/api/v1/sources", json=bad, headers=admin).status_code == 422
+
+
+# ---------------------------------------------------------------------------------------------- restore verification job (Level 3)
+def _restore_cfg(fx, host_source="restore-host"):
+    cfg = SourceConfig.model_validate({**CFG, "application": {**CFG["application"], "restore_verification": {"host_source": host_source}}})
+    with session_scope() as s:
+        upsert_source(s, cfg, "t")
+    with session_scope() as s:
+        upsert_source(s, SourceConfig.model_validate({"id": "restore-host", "name": "Restore host", "ssh": {**SSH, "host": "restore.example.com"}, "directories": [{"name": "d", "remote_path": "/srv/d/"}]}), "t")
+    return cfg
+
+
+def test_restore_verification_marks_the_snapshot_restore_verified(fx, client, monkeypatch):
+    from conftest import login
+
+    from backup_center.models import Verification
+    from backup_center.providers.application.gitlab import restore_verify as rvmod
+    from backup_center.worker import kinds
+
+    cfg = _restore_cfg(fx)
+    jid, sid = _backup({**fx, "cfg": cfg})
+    captured = {}
+
+    def fake(**kw):
+        captured.update(kw)
+        return {"passed": True, "duration_s": 321.0, "validations": [{"name": "gitlab-backup restore", "ok": True}], "steps": []}
+
+    monkeypatch.setattr(rvmod, "run_restore_verification", fake)
+    with session_scope() as s:
+        job_id = jobsvc.enqueue(s, "gitlab", kind="app_restore_test", params={"snapshot_id": sid}).id
+    assert jobsvc.claim_next("w3") == job_id
+    ctx = JobContext(job_id, "w3", fx["st"], cfg, 1)
+    assert kinds.run_app_restore_test(ctx) == "COMPLETED"
+    assert captured["host_cfg"].host == "restore.example.com" and captured["prod_ssh_cfg"].host == "gl.example.com" and captured["backup_name"].startswith("bc")
+    assert captured["inventory"] == {"before": {}, "after": {}}  # the fake provider recorded none
+    with session_scope() as s:
+        snap = s.get(Snapshot, sid)
+        assert snap.verification_class == "RESTORE_VERIFIED" and snap.verification["restore_test_status"] == "passed"
+        assert s.scalars(select(Verification).where(Verification.kind == "app_restore_test", Verification.status == "passed")).first() is not None
+    login(client, "viewer")
+    d = client.get("/api/v1/applications").json()["items"][0]
+    assert d["last_restore_verified"]["snapshot_id"] == sid and d["last_restore_verification"]["duration_s"] == 321.0
+    r = client.get(f"/api/v1/snapshots/{sid}/recovery-readiness").json()
+    assert {c["name"]: c for c in r["checks"]}["restore verification (level 3)"]["ok"] is True
+
+
+def test_failed_restore_verification_is_recorded_and_notified(fx, monkeypatch):
+    from backup_center.models import Verification
+    from backup_center.monitoring import notify
+    from backup_center.providers.application.gitlab import restore_verify as rvmod
+    from backup_center.worker import kinds
+
+    cfg = _restore_cfg(fx)
+    jid, sid = _backup({**fx, "cfg": cfg})
+
+    def fake(**kw):
+        raise rvmod.RestoreFailed("validation failed: restored projects: restored 2, production had 40..42", {"passed": False, "duration_s": 12.0, "validations": []})
+
+    sent: list[str] = []
+    monkeypatch.setattr(rvmod, "run_restore_verification", fake)
+    monkeypatch.setattr(notify, "notify", lambda event, *a, **k: sent.append(event) or True)
+    with session_scope() as s:
+        job_id = jobsvc.enqueue(s, "gitlab", kind="app_restore_test", params={"snapshot_id": sid}).id
+    jobsvc.claim_next("w3")
+    with pytest.raises(IntegrityFailure) as e:
+        kinds.run_app_restore_test(JobContext(job_id, "w3", fx["st"], cfg, 1))
+    assert e.value.code == "restore_failed" and sent == ["app_restore_verification_failed"]
+    with session_scope() as s:
+        snap = s.get(Snapshot, sid)
+        assert snap.verification_class == "VERIFICATION_FAILED"
+        assert s.scalars(select(Verification).where(Verification.kind == "app_restore_test")).first().status == "failed"
+
+
+def test_restore_host_must_be_another_registered_source(fx):
+    from backup_center.worker import kinds
+
+    cfg = _restore_cfg(fx, host_source="gitlab")  # production itself
+    jid, sid = _backup({**fx, "cfg": cfg})
+    with session_scope() as s:
+        job_id = jobsvc.enqueue(s, "gitlab", kind="app_restore_test", params={"snapshot_id": sid}).id
+    jobsvc.claim_next("w3")
+    with pytest.raises(PermanentFailure) as e:
+        kinds.run_app_restore_test(JobContext(job_id, "w3", fx["st"], cfg, 1))
+    assert e.value.code == "bad_restore_host"
+
+
+def test_classic_restore_test_is_not_used_for_application_sources(fx):
+    from backup_center.worker import kinds
+
+    ctx = claim(fx["cfg"])
+    with pytest.raises(PermanentFailure) as e:
+        kinds.run_restore_test_job(ctx)
+    assert e.value.code == "use_application_restore_test"
