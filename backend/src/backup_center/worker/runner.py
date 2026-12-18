@@ -22,6 +22,7 @@ from ..monitoring import notify
 from ..providers.proc import Cancelled, CommandError
 from ..services import cloud_recovery, offsite
 from ..services import jobs as jobsvc
+from ..services.policy import Deferred
 from ..storage.layout import StorageError
 from .context import JobCancelled, JobContext
 from .kinds import KINDS
@@ -177,6 +178,9 @@ class Worker:
             final = execute_backup(ctx) if kind == "backup" else KINDS[kind](ctx)
             ctx.close_stage()
             self._finish_ok(ctx, final)
+        except Deferred as e:
+            ctx.close_stage()
+            self._finish_deferred(ctx, e)
         except (JobCancelled, Cancelled, InterruptedError):
             ctx.close_stage()
             self._finish_cancelled(ctx)
@@ -232,6 +236,23 @@ class Worker:
             notify.resolve(f"source_unreachable:{src_id}")
             notify.notify("backup_success", f"Backup of {ctx.cfg.name} {'completed' if final == 'COMPLETED' else 'completed with warnings'}",
                           f"Job {ctx.job_id}: {final}. Size {size} bytes.\n" + "\n".join(ctx.warnings), source_id=src_id, dedup_key=f"backup_success:{src_id}:{ctx.job_id}")  # fmt: skip
+
+    def _finish_deferred(self, ctx: JobContext, e: Deferred) -> None:
+        """Resource-aware scheduling: back to the queue for later. Not a failure, not a retry, and the attempt does not count."""
+        now = utcnow()
+        with session_scope() as s:
+            job = s.get(Job, ctx.job_id)
+            assert job
+            params = dict(job.params or {})
+            params.setdefault("first_deferred_at", now.isoformat())
+            job.params = params
+            job.available_at = now + timedelta(seconds=e.delay_seconds)
+            job.deferred_until, job.deferral_reason = job.available_at, e.reason[:300]
+            job.lease_owner, job.lease_expires_at, job.attempt = None, None, max(job.attempt - 1, 0)
+            jobsvc.transition(s, job, "QUEUED", f"deferred: {e.reason}"[:300])
+            src_id = job.source_id
+        ctx.log("WARNING", f"deferred for {e.delay_seconds}s: {e.reason}")
+        notify.notify("resource_deferral", f"Backup of {ctx.cfg.name} deferred", e.reason, source_id=src_id, dedup_key=f"resource_deferral:{ctx.job_id}")
 
     def _finish_cancelled(self, ctx: JobContext) -> None:
         shutting_down = self.stop.is_set()

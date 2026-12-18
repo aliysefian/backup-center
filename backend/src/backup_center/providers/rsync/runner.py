@@ -125,6 +125,7 @@ def pull_files(
     on_progress: Callable[[int, int | None, float | None], None] | None = None,
     total: int | None = None,
     timeout: float | None = None,
+    bwlimit_kbps: int | None = None,
 ) -> RsyncStats:
     """Fetch exact finalized files (no globbing, no deletion) from the per-job remote staging dir."""
     dest.mkdir(parents=True, exist_ok=True)
@@ -133,6 +134,8 @@ def pull_files(
         "--protect-args", "--timeout=300", "-e", rsh_command(ssh), "--info=progress2", "--outbuf=L",
         "--files-from=-", "--", f"{ssh.username}@{ssh.host}:{remote_dir.rstrip('/')}/", str(dest) + "/",
     ]  # fmt: skip
+    if bwlimit_kbps:
+        args.insert(1, f"--bwlimit={int(bwlimit_kbps)}")
 
     def on_line(stream: str, line: str) -> None:
         if stream == "stdout" and (m := _PROGRESS.match(line)) and on_progress:

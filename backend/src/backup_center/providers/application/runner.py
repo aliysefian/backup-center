@@ -10,6 +10,7 @@ execution: completed stages are validated and reused, so the application backup 
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import time
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from ...backup.preflight import local_checks
 from ...core.db import session_scope
 from ...core.logging import redact
 from ...models import AuditLog, Job, Snapshot
+from ...models.base import utcnow
 from ...storage.layout import verified_rel_path
 from ...verification.checksums import sha256_file
 from ...worker.context import JobCancelled, JobContext
@@ -186,6 +188,7 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
     # 6 transfer (resumable; per-artifact checkpoint)
     if store.stage("transfer").get("status") == "failed":
         _notify(ctx, "app_transfer_resumed", f"{provider.display_name} backup transfer resumed", "the transfer continues from the artifacts already generated; no new backup is generated")
+    _await_transfer_slot(ctx)
     try:
         runner.run("transfer", lambda: _transfer(ctx, provider, pctx, store, arts), job_state="FILE_TRANSFER", attempts=pctx.app.stage_retry_attempts)
     except TransientFailure as e:
@@ -196,6 +199,40 @@ def _stages_until_verify(ctx: JobContext, provider: ApplicationBackupProvider, r
     # 7 verify
     runner.run("verify", lambda: _verify(ctx, provider, pctx, store, arts), job_state="ARCHIVE_VERIFICATION", retry=False, reuse=lambda r: False)
     _hook(ctx, pctx, store, "after_verification")
+
+
+def _check_server_load(ctx: JobContext, pctx: ProviderContext, resuming: bool) -> None:
+    """Resource-aware scheduling: defer (without consuming a retry) while the production server is loaded or short of staging space, never
+    longer than the policy's maximum deferral. Manual runs and resumed executions are never deferred."""
+    from ...services import policy as pol
+
+    if resuming or ctx.trigger == "manual":
+        return
+    with session_scope() as s:
+        job = s.get(Job, ctx.job_id)
+        assert job
+        p = pol.policy_for(s, job.server_key)
+        exhausted = bool(p and pol.deferral_exhausted(job, p, utcnow()))
+    if p is None or not (p.defer_on_high_load or p.min_free_disk_percent is not None):
+        return
+    tmp = shlex.quote(ctx.cfg.ssh.remote_tmp_dir)
+    r = pctx.ssh.exec_shell(f"cat /proc/loadavg 2>/dev/null | cut -d' ' -f1; nproc 2>/dev/null; df -Pk {tmp} | tail -n 1", check=False, timeout=30)
+    lines = r.stdout.strip().splitlines()
+    probe: dict[str, Any] = {}
+    try:
+        probe["load1"], probe["cpus"] = float(lines[0]), int(lines[1])
+        cols = lines[2].split()
+        probe["free_percent"] = 100 - float(cols[4].rstrip("%"))
+    except (IndexError, ValueError):
+        ctx.log("INFO", "load and disk conditions of the server could not be read: not deferring")
+        return
+    reason = pol.remote_conditions(p, probe)
+    if reason is None:
+        return
+    if exhausted:
+        ctx.warn(f"starting despite: {reason} (the maximum deferral of {p.max_deferral_minutes} minutes is used up)")
+        return
+    raise pol.Deferred(reason, delay_seconds=300)
 
 
 def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, resuming: bool) -> dict[str, Any]:
@@ -214,6 +251,7 @@ def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provi
         if kind == "network" or e.transient:
             raise TransientStageError(f"production server unreachable: {e}") from e
         raise PermanentFailure(str(e), "ssh_" + kind) from e
+    _check_server_load(ctx, pctx, resuming)
     checks = provider.preflight(pctx.ssh, ctx.cfg, ctx.settings, own_name=provider.own_name(pctx.execution_id), resuming=resuming)
     for c in checks:
         ctx.log("INFO" if c.ok else ("ERROR" if c.severity == "error" else "WARNING"), f"preflight {c.name}: {c.detail}")
@@ -227,6 +265,41 @@ def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provi
 def _last_size(source_id: str) -> int:
     with session_scope() as s:
         return int(s.scalar(select(Snapshot.logical_size).where(Snapshot.source_id == source_id).order_by(Snapshot.created_at.desc())) or 0)
+
+
+def _server_policy(ctx: JobContext) -> Any:
+    from ...services import policy as pol
+
+    with session_scope() as s:
+        job = s.get(Job, ctx.job_id)
+        return pol.policy_for(s, job.server_key) if job else None
+
+
+def _bwlimit(ctx: JobContext) -> int | None:
+    """Server policy: `max_transfer_bandwidth_mbps` -> rsync --bwlimit (KiB/s)."""
+    p = _server_policy(ctx)
+    return int(p.max_transfer_bandwidth_mbps * 125) if p and p.max_transfer_bandwidth_mbps else None
+
+
+def _await_transfer_slot(ctx: JobContext) -> None:
+    """Best effort cap on simultaneous transfers from one server (policy `max_concurrent_transfers`): wait for a free slot, at most 30 minutes."""
+    from ...services import policy as pol
+
+    p = _server_policy(ctx)
+    if p is None or p.max_concurrent_transfers is None:
+        return
+    waited = 0
+    while waited < 1800:
+        with session_scope() as s:
+            job = s.get(Job, ctx.job_id)
+            busy = pol.transfers_in_progress(s, job.server_key if job else None, ctx.job_id)
+        if busy < p.max_concurrent_transfers:
+            return
+        ctx.log("INFO", f"waiting for a transfer slot ({busy} transfer(s) from this server in progress, limit {p.max_concurrent_transfers})")
+        ctx.check_cancel()
+        time.sleep(15)
+        waited += 15
+    ctx.warn("no transfer slot became free within 30 minutes: transferring anyway")
 
 
 def _record_failed(store: ExecutionStore, name: str, stage: str, reason: str) -> None:
@@ -257,7 +330,7 @@ def _transfer(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provid
             ctx.progress(kind, rname, min(done_b, a.size), a.size, speed)
 
         # a partial file from an interrupted attempt is continued by rsync (--partial-dir inside dest), not restarted
-        rsync.pull_files(pctx.cfg.ssh, a.remote_dir, [a.remote_name], dest, should_cancel=ctx.should_cancel, on_progress=prog, total=a.size, timeout=app.transfer_timeout_seconds)
+        rsync.pull_files(pctx.cfg.ssh, a.remote_dir, [a.remote_name], dest, should_cancel=ctx.should_cancel, on_progress=prog, total=a.size, timeout=app.transfer_timeout_seconds, bwlimit_kbps=_bwlimit(ctx))
         if a.remote_name != a.name:
             (dest / a.remote_name).replace(local)
         if not local.is_file() or local.stat().st_size != a.size:
@@ -399,7 +472,9 @@ def _cleanup(ctx: JobContext, provider: ApplicationBackupProvider, runner: Stage
 
 def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, store: ExecutionStore, e: BaseException) -> None:
     """Never leaves a maintenance mode active. Remote artifacts of a still-resumable execution are kept."""
-    resumable = isinstance(e, TransientFailure) or (isinstance(e, CommandError) and e.transient) or isinstance(e, TransientStageError)
+    from ...services.policy import Deferred
+
+    resumable = isinstance(e, TransientFailure | Deferred) or (isinstance(e, CommandError) and e.transient) or isinstance(e, TransientStageError)
     cancelled = isinstance(e, (JobCancelled, Cancelled, InterruptedError))
     if cancelled:
         with session_scope() as s:

@@ -114,7 +114,7 @@ def pgx(env, pgc, tmp_path, monkeypatch):
     monkeypatch.setattr(app_runner, "SSHClient", lambda ssh_cfg, should_cancel=None: LocalSSH())
     calls = {"pull": 0, "fail_pulls": 0}
 
-    def local_pull(ssh, remote_dir, names, dest, *, should_cancel=None, on_progress=None, total=None, timeout=None):
+    def local_pull(ssh, remote_dir, names, dest, *, should_cancel=None, on_progress=None, total=None, timeout=None, bwlimit_kbps=None):
         calls["pull"] += 1
         if calls["fail_pulls"] > 0:
             calls["fail_pulls"] -= 1

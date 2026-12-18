@@ -31,6 +31,15 @@ class JobContext:
         self._last_progress = 0.0
         self.warnings: list[str] = []
         self.lost_lease = False
+        self._trigger: str | None = None
+
+    @property
+    def trigger(self) -> str:
+        """manual | scheduled | group | retry | api | cli (read once from the job row)."""
+        if self._trigger is None:
+            with session_scope() as s:
+                self._trigger = s.scalar(select(Job.trigger).where(Job.id == self.job_id)) or "manual"
+        return self._trigger
 
     # logging ---------------------------------------------------------------------------------------
     def log(self, level: str, msg: str, data: dict | None = None) -> None:

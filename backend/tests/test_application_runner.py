@@ -129,7 +129,7 @@ def fx(env, monkeypatch, tmp_path):
         upsert_source(s, cfg, "test")
     calls = {"pull": 0, "fail_pulls": 0}
 
-    def fake_pull(ssh, remote_dir, names, dest, *, should_cancel=None, on_progress=None, total=None, timeout=None):
+    def fake_pull(ssh, remote_dir, names, dest, *, should_cancel=None, on_progress=None, total=None, timeout=None, bwlimit_kbps=None):
         calls["pull"] += 1
         if calls["fail_pulls"] > 0:
             calls["fail_pulls"] -= 1

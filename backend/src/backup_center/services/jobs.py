@@ -76,12 +76,27 @@ def claim_next(owner: str, kinds: tuple[str, ...] | None = None) -> str | None:
         ) or 0  # fmt: skip
         if running >= st.max_parallel_jobs:
             return None
-        q = select(Job).where(Job.state.in_(("QUEUED", "RETRYING")), Job.available_at <= now).order_by(Job.available_at, Job.created_at).limit(1)
+        q = select(Job).where(Job.state.in_(("QUEUED", "RETRYING")), Job.available_at <= now).order_by(Job.available_at, Job.created_at).limit(50)
         if kinds:
             q = q.where(Job.kind.in_(kinds))
-        job = s.scalars(q).first()
+        from . import policy  # server-level admission control (no policy configured = unchanged behaviour)
+
+        candidates = list(s.scalars(q))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda j: (-policy.priority_of(s, j), j.available_at, j.created_at))
+        job = None
+        for cand in candidates:
+            ok, why = policy.can_start(s, cand, now)
+            if ok:
+                job = cand
+                break
+            if cand.deferral_reason != why:
+                cand.deferral_reason = why  # visible in the UI: why this job is still waiting
         if job is None:
             return None
+        job.deferral_reason = None
+        job.deferred_until = None
         job.lease_owner = owner
         job.lease_expires_at = now + timedelta(seconds=st.lease_seconds)
         job.heartbeat_at = now

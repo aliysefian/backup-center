@@ -134,7 +134,7 @@ def full(fake_gitlab, env, tmp_path, monkeypatch):
         upsert_source(s, cfg, "t")
     monkeypatch.setattr(app_runner, "SSHClient", lambda ssh_cfg, should_cancel=None: LocalSSH())
 
-    def local_pull(ssh, remote_dir, names, dest, *, should_cancel=None, on_progress=None, total=None, timeout=None):
+    def local_pull(ssh, remote_dir, names, dest, *, should_cancel=None, on_progress=None, total=None, timeout=None, bwlimit_kbps=None):
         dest.mkdir(parents=True, exist_ok=True)
         for n in names:
             subprocess.run(["cp", str(Path(remote_dir) / n), str(dest / n)], check=True)  # noqa: S603, S607

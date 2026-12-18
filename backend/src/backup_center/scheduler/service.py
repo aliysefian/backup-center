@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import shutil
 import signal
 import socket
@@ -89,9 +90,13 @@ class Scheduler:
                     out["skipped"].append(src.id)
                     log.warning("missed schedule for %s by %ds: skipped per policy", src.id, lateness)
                     continue
+                from ..services import policy as polsvc
+
+                pol = polsvc.server_policy_of_source(s, src.config)
+                jitter = random.uniform(0, pol.jitter_seconds) if pol and pol.jitter_seconds else 0  # spread simultaneous starts on one server
                 try:
                     with s.begin_nested():
-                        j = jobsvc.enqueue(s, src.id, trigger="scheduled", schedule_key=f"{src.id}:{due.isoformat()}", params={"misfire": misfired, "scheduled_for": due.isoformat()})
+                        j = jobsvc.enqueue(s, src.id, trigger="scheduled", schedule_key=f"{src.id}:{due.isoformat()}", params={"misfire": misfired, "scheduled_for": due.isoformat()}, delay_seconds=jitter)
                     out["enqueued"].append(j.id)
                 except jobsvc.ActiveJobExists as e:
                     blocker = s.get(Job, e.job_id)
