@@ -560,6 +560,7 @@ class PostgresLogicalConfig(ContainerApplication):
 
     type: Literal["postgresql_logical"] = "postgresql_logical"
     infra_resource_key: str | None = None  # stable key of the discovered instance (coverage, discovery link)
+    maintenance_database: str = "postgres"  # database used for catalog queries and the globals dump (not backed up unless approved)
     host: str = ""  # "" = Unix socket inside the container; otherwise a host as seen from inside it (e.g. 127.0.0.1)
     port: int = Field(default=5432, ge=1, le=65535)
     username: str
@@ -573,6 +574,7 @@ class PostgresLogicalConfig(ContainerApplication):
     globals_enabled: bool = True
     globals_role_passwords: bool = False  # True needs a superuser and puts password hashes in the artifact
     nice: int = Field(default=10, ge=0, le=19)
+    instance_slots: int = Field(default=1, ge=1, le=8)  # dumps of this instance that Backup Center runs may have in flight at once (default: sequential)
     lock_wait_timeout_seconds: int = Field(default=60, ge=1, le=3600)  # pg_dump --lock-wait-timeout: bounded waits instead of blocking
     verify_archives: bool = True  # pg_restore --list on the transferred dump
     expected_extensions: dict[str, list[str]] = {}  # database -> extensions that must be present (recovery prerequisites)
@@ -590,6 +592,11 @@ class PostgresLogicalConfig(ContainerApplication):
         if not USER_RE.match(v):
             raise ValueError("invalid postgres username")
         return v
+
+    @field_validator("maintenance_database")
+    @classmethod
+    def _maint(cls, v: str) -> str:
+        return check_database_name(v)
 
     @field_validator("databases", "exclude_databases")
     @classmethod

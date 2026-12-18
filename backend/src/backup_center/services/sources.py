@@ -67,6 +67,9 @@ def store_secrets(st: Settings, source_id: str, cfg: dict[str, Any], *, private_
     if pg_password is not None and cfg.get("postgresql"):
         write_secret(d / "pg_password", pg_password)
         cfg["postgresql"]["password_file"] = str(d / "pg_password")
+    elif pg_password is not None and (cfg.get("application") or {}).get("type") == "postgresql_logical":
+        write_secret(d / "pg_password", pg_password)
+        cfg["application"]["password_file"] = str(d / "pg_password")
     return cfg
 
 
@@ -74,7 +77,10 @@ def secret_flags(cfg: SourceConfig) -> dict[str, bool]:
     return {
         "private_key_present": Path(cfg.ssh.private_key_path).is_file(),
         "known_hosts_present": Path(cfg.ssh.known_hosts_path).is_file(),
-        "postgres_password_present": bool(cfg.postgresql and cfg.postgresql.password_file and Path(cfg.postgresql.password_file).is_file()),
+        "postgres_password_present": bool(
+            (cfg.postgresql and cfg.postgresql.password_file and Path(cfg.postgresql.password_file).is_file())
+            or (getattr(cfg.application, "password_file", None) and Path(str(getattr(cfg.application, "password_file"))).is_file())  # noqa: B009
+        ),
     }
 
 

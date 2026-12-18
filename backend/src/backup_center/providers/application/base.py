@@ -33,6 +33,7 @@ class ConsistencyClass(StrEnum):
     CRASH_CONSISTENT = "CRASH_CONSISTENT"  # only when a snapshot (or equivalent) mechanism provided it
     APPLICATION_NATIVE = "APPLICATION_NATIVE"  # the application's own backup tool, application kept running
     APPLICATION_QUIESCED = "APPLICATION_QUIESCED"  # the application's own tool with writers stopped by an explicit maintenance mode
+    DATABASE_LOGICAL = "DATABASE_LOGICAL"  # pg_dump snapshot of each database: consistent per database, NOT across databases, no point-in-time recovery
 
 
 class VerificationClass(StrEnum):

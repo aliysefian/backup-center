@@ -421,6 +421,9 @@ def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Prov
         if specific:
             _notify(ctx, specific[0], specific[1], str(e))
             e.notified = True  # type: ignore[attr-defined]  # the worker then skips its generic backup_failed notification
+        elif e.code == "preflight_source" and "authentication" in str(e) and "pg_auth_failed" in str(e):
+            _notify(ctx, "pg_auth_failed", "PostgreSQL authentication failed", str(e))
+            e.notified = True  # type: ignore[attr-defined]
         elif e.code == "preflight_source" and "source disk space" in str(e):
             _notify(ctx, "low_storage", "Not enough disk space on the GitLab host", str(e))
             e.notified = True  # type: ignore[attr-defined]
