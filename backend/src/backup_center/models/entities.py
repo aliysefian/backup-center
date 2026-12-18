@@ -271,6 +271,55 @@ class InfraDiscoveryRun(Base):
     __table_args__ = (Index("ix_infra_discovery_runs_server", "server_id", "started_at"),)
 
 
+class BackupGroup(Base):
+    """A logical collection of EXISTING backup sources that together make an application recoverable. Orchestration and coverage only:
+    no transactional consistency across components, and no retention of its own (each source keeps its own policy, so groups can never
+    delete what another group still needs)."""
+
+    __tablename__ = "backup_groups"
+    id: Mapped[str] = mapped_column(String(63), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    server_id: Mapped[str | None] = mapped_column(String(63))
+    compose_project: Mapped[str | None] = mapped_column(String(200))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    schedule: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # {"enabled": bool, "times": [...], "timezone": "...", "misfire_policy": ...}
+    options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # {"reuse_recent_minutes": int, "stop_on_required_failure": bool}
+    next_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_scheduled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class BackupGroupComponent(Base):
+    __tablename__ = "backup_group_components"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    group_id: Mapped[str] = mapped_column(String(63), index=True)
+    source_id: Mapped[str] = mapped_column(String(63))
+    label: Mapped[str] = mapped_column(String(200), default="")
+    role: Mapped[str] = mapped_column(String(24), default="other")  # database | files | compose_config | application | other
+    required: Mapped[bool] = mapped_column(Boolean, default=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    depends_on: Mapped[list[str]] = mapped_column(JSON, default=list)  # component ids that must succeed first
+
+    __table_args__ = (Index("uq_group_component_source", "group_id", "source_id", unique=True),)
+
+
+class BackupGroupRun(Base):
+    __tablename__ = "backup_group_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    group_id: Mapped[str] = mapped_column(String(63), index=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")  # manual | scheduled | retry | api
+    schedule_key: Mapped[str | None] = mapped_column(String(160), unique=True)
+    retry_of: Mapped[str | None] = mapped_column(String(36))
+    state: Mapped[str] = mapped_column(String(24), default="RUNNING")  # RUNNING | SUCCESSFUL | PARTIALLY_SUCCESSFUL | FAILED | CANCELLED
+    components: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # component id -> {state, job_id, snapshot_id, error, reused, ...}
+    requested_by: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    summary: Mapped[str | None] = mapped_column(Text)
+
+
 class SnapshotFile(Base):
     __tablename__ = "snapshot_files"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

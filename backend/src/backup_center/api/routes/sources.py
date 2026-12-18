@@ -114,6 +114,10 @@ def delete_source(source_id: str, request: Request, s: DB, p: auth.Admin) -> Non
     src = s.get(Source, source_id)
     if not src:
         raise HTTPException(404, "source not found")
+    from ...models import BackupGroupComponent
+
+    if s.scalar(select(BackupGroupComponent.id).where(BackupGroupComponent.source_id == source_id)):
+        raise HTTPException(409, "the source is a component of a backup group; remove it from the group first")
     if not srcsvc.can_delete(s, source_id):
         raise HTTPException(409, "source has jobs or snapshots; disable it instead (history and backups are kept)")
     s.delete(src)

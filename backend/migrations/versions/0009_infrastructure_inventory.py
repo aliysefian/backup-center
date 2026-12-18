@@ -1,4 +1,4 @@
-"""Infrastructure inventory (servers, resources, discovery runs), job server key, read-only job kinds exempt from the per-source job limit.
+"""Infrastructure inventory (servers, resources, discovery runs), backup groups, job server key, read-only job kinds exempt from the per-source job limit.
 
 Additive: no existing row is changed. The partial unique index on active jobs is recreated so that read-only discovery jobs can run while a
 backup of the same source is active (they never modify anything).
@@ -65,6 +65,49 @@ def upgrade() -> None:
         sa.Column("error", sa.Text(), nullable=True),
     )
     op.create_index("ix_infra_discovery_runs_server", "infra_discovery_runs", ["server_id", "started_at"])
+    op.create_table(
+        "backup_groups",
+        sa.Column("id", sa.String(63), primary_key=True),
+        sa.Column("name", sa.String(200), nullable=False),
+        sa.Column("description", sa.Text(), nullable=False),
+        sa.Column("server_id", sa.String(63), nullable=True),
+        sa.Column("compose_project", sa.String(200), nullable=True),
+        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("schedule", sa.JSON(), nullable=False),
+        sa.Column("options", sa.JSON(), nullable=False),
+        sa.Column("next_run_at", sa.DateTime(), nullable=True),
+        sa.Column("last_scheduled_at", sa.DateTime(), nullable=True),
+        sa.Column("created_at", sa.DateTime(), nullable=False),
+        sa.Column("updated_at", sa.DateTime(), nullable=False),
+    )
+    op.create_table(
+        "backup_group_components",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("group_id", sa.String(63), nullable=False),
+        sa.Column("source_id", sa.String(63), nullable=False),
+        sa.Column("label", sa.String(200), nullable=False),
+        sa.Column("role", sa.String(24), nullable=False),
+        sa.Column("required", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("position", sa.Integer(), nullable=False),
+        sa.Column("depends_on", sa.JSON(), nullable=False),
+    )
+    op.create_index("ix_backup_group_components_group_id", "backup_group_components", ["group_id"])
+    op.create_index("uq_group_component_source", "backup_group_components", ["group_id", "source_id"], unique=True)
+    op.create_table(
+        "backup_group_runs",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("group_id", sa.String(63), nullable=False),
+        sa.Column("trigger", sa.String(16), nullable=False),
+        sa.Column("schedule_key", sa.String(160), nullable=True, unique=True),
+        sa.Column("retry_of", sa.String(36), nullable=True),
+        sa.Column("state", sa.String(24), nullable=False),
+        sa.Column("components", sa.JSON(), nullable=False),
+        sa.Column("requested_by", sa.String(64), nullable=True),
+        sa.Column("started_at", sa.DateTime(), nullable=False),
+        sa.Column("finished_at", sa.DateTime(), nullable=True),
+        sa.Column("summary", sa.Text(), nullable=True),
+    )
+    op.create_index("ix_backup_group_runs_group_id", "backup_group_runs", ["group_id"])
     with op.batch_alter_table("jobs") as batch:
         batch.add_column(sa.Column("server_key", sa.String(300), nullable=True))
         batch.add_column(sa.Column("deferred_until", sa.DateTime(), nullable=True))

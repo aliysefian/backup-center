@@ -105,6 +105,9 @@ class Scheduler:
                 # always advance to the next *future* occurrence: at most one catch-up job, never a backlog
                 src.next_run_at = next_occurrence_of_any(sch.times, sch.timezone, now)
                 src.last_scheduled_at = due
+        from ..services import groups as groupsvc
+
+        out["group_runs_started"] = groupsvc.advance_all()  # Backup Groups: advance running runs, start scheduled ones
         return out
 
     # ------------------------------------------------------------------------------------------ maintenance
