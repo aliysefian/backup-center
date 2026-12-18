@@ -17,9 +17,10 @@ SCHEMA_VERSION = 1
 def build_manifest(
     *, job_id: str, source_id: str, created_at: datetime, consistency_mode: str, guarantees: str, config_revision: int,
     files: list[dict[str, Any]], verification: dict[str, Any], resources: list[dict[str, Any]], storage_mode: str,
-    warnings: list[str],
+    warnings: list[str], extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     return {
+        **(extra or {}),
         "schema_version": SCHEMA_VERSION,
         "job_id": job_id,
         "source_id": source_id,

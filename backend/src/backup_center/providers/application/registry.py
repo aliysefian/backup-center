@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from .base import ApplicationBackupProvider
+
+_PROVIDERS: dict[str, Callable[[], ApplicationBackupProvider]] = {}
+
+
+def register(key: str, factory: Callable[[], ApplicationBackupProvider]) -> None:
+    if key in _PROVIDERS:
+        raise ValueError(f"application provider {key!r} already registered")
+    _PROVIDERS[key] = factory
+
+
+def get_provider(key: str) -> ApplicationBackupProvider:
+    _load_builtin()
+    try:
+        return _PROVIDERS[key]()
+    except KeyError:
+        raise LookupError(f"unknown application provider {key!r}") from None
+
+
+def provider_keys() -> list[str]:
+    _load_builtin()
+    return sorted(_PROVIDERS)
+
+
+def _load_builtin() -> None:
+    if "gitlab" not in _PROVIDERS:
+        from .gitlab.provider import GitLabProvider
+
+        register("gitlab", GitLabProvider)

@@ -104,7 +104,82 @@ def run_verify(ctx: JobContext) -> str:
     return "COMPLETED"
 
 
+def run_app_discovery(ctx: JobContext) -> str:
+    """Read-only discovery of application installations on the host of this source. Nothing on the host is modified."""
+    from ..providers.application.registry import get_provider
+
+    ctx.set_state("PREFLIGHT")
+    ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
+    found = get_provider("gitlab").discover(ssh)
+    for d in found:
+        ctx.log("INFO", f"found {d['container']} ({d['edition']} {d['version'] or 'version unknown'}, {d['deployment_type']}, {d['state']})")
+    if not found:
+        ctx.log("WARNING", "no GitLab container found on this host: configure the installation manually")
+    ctx.put(result={"provider": "gitlab", "host": ctx.cfg.ssh.host, "installations": found})
+    return "COMPLETED"
+
+
+def run_app_restore_test(ctx: JobContext) -> str:
+    """Level 3 for application sources: restore into an isolated GitLab on the configured restore host and validate it."""
+    from ..models import Source
+    from ..providers.application.gitlab import restore_verify as rvmod
+    from ..providers.application.gitlab.remote import backup_name
+
+    ctx.set_state("RESTORE_TEST")
+    app = ctx.cfg.application
+    if app is None or app.restore_verification is None:
+        raise PermanentFailure("restore verification is not configured for this source", "not_configured")
+    rv = app.restore_verification
+    with session_scope() as s:
+        job = s.get(Job, ctx.job_id)
+        assert job
+        params = dict(job.params)
+        host_src = s.get(Source, rv.host_source)
+        host_cfg_raw = host_src.config if host_src else None
+    if rv.host_source == ctx.cfg.id or host_cfg_raw is None:
+        raise PermanentFailure("restore_verification.host_source must be another registered source (the isolated restore host)", "bad_restore_host")
+    from ..core.config import SourceConfig
+
+    host_cfg = SourceConfig.from_stored(host_cfg_raw)
+    snap = _snapshot(Job(params=params))
+    manifest, sig_ok = snapsvc.load_manifest(ctx.settings, snap)
+    if not sig_ok:
+        raise IntegrityFailure("manifest signature invalid", "manifest_tampered")
+    if "application" not in manifest:
+        raise PermanentFailure("this snapshot is not an application-aware backup", "not_application")
+    prod = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
+    host = SSHClient(host_cfg.ssh, should_cancel=ctx.should_cancel)
+    ctx.log("INFO", f"restore verification of snapshot {snap.id} on {host_cfg.ssh.host} (isolated: separate host and Docker engine, --network none)")
+    report: dict = {}
+    failure: str | None = None
+    with snapsvc.materialize(ctx.settings, snap, ["gitlab"], ctx.should_cancel) as base:
+        try:
+            report = rvmod.run_restore_verification(
+                job_id=ctx.job_id, app=app, rv=rv, prod_ssh_cfg=ctx.cfg.ssh, prod=prod, host_cfg=host_cfg.ssh, host=host, snapshot_application=manifest["application"],
+                backup_name=backup_name(str(manifest.get("execution_id") or manifest.get("job_id"))), artifacts_dir=base / "gitlab",
+                inventory=manifest.get("recovery_inventory") or {}, log=ctx.log, should_cancel=ctx.should_cancel,
+            )  # fmt: skip
+        except rvmod.RestoreFailed as e:
+            report, failure = e.report, str(e)
+    status = "failed" if failure else "passed"
+    with session_scope() as s:
+        s.add(Verification(snapshot_id=snap.id, source_id=snap.source_id, job_id=ctx.job_id, kind="app_restore_test", status=status, finished_at=utcnow(), details={**report, "error": failure}))
+        sn = s.get(Snapshot, snap.id)
+        if sn:
+            sn.verification_class = "VERIFICATION_FAILED" if failure else "RESTORE_VERIFIED"
+            sn.verification = {**sn.verification, "restore_test_status": status, "last_restore_test_at": utcnow().isoformat(), "last_restore_test_status": status}
+    ctx.put(result=report, restore_status=status)
+    if failure:
+        from ..monitoring import notify
+
+        notify.notify("app_restore_verification_failed", f"Restore verification failed: {ctx.cfg.name}", f"Snapshot {snap.id}: {failure[:600]}", source_id=snap.source_id, dedup_key=f"app_restore_verification_failed:{snap.id}")
+        raise IntegrityFailure("restore verification failed: " + failure, "restore_failed")
+    return "COMPLETED"
+
+
 def run_restore_test_job(ctx: JobContext) -> str:
+    if ctx.cfg.application is not None:
+        raise PermanentFailure("use the application restore verification for GitLab sources (POST /snapshots/{id}/application-restore-test)", "use_application_restore_test")
     ctx.set_state("RESTORE_TEST")
     with session_scope() as s:
         job = s.get(Job, ctx.job_id)
@@ -272,6 +347,8 @@ def run_source_preview(ctx: JobContext) -> str:
 
     ctx.set_state("PREFLIGHT")
     cfg = ctx.cfg
+    if cfg.application is not None:
+        return _application_preview(ctx)
     issues: list[dict] = []
     dirs: list[dict] = []
     for d in cfg.directories:
@@ -328,6 +405,30 @@ def run_source_preview(ctx: JobContext) -> str:
     return "COMPLETED"
 
 
+def _application_preview(ctx: JobContext) -> str:
+    """Read-only preview of an application source: provider preflight plus what discovery sees (version, backup path, dependencies)."""
+    from ..providers.application.registry import get_provider
+
+    cfg = ctx.cfg
+    ssh = SSHClient(cfg.ssh, should_cancel=ctx.should_cancel)
+    provider = get_provider(cfg.application.type)  # type: ignore[union-attr]
+    issues: list[dict] = []
+    checks = provider.preflight(ssh, cfg, ctx.settings)
+    for c in checks:
+        if not c.ok:
+            issues.append({"severity": c.severity, "code": "preflight", "message": f"{c.name}: {c.detail}"[:400]})
+    found = [d for d in provider.discover(ssh) if d["container"] == (cfg.application.container or d["container"])]  # type: ignore[union-attr]
+    for d in found:
+        for dep in d["external_dependencies"]:
+            if dep["coverage"] != "native":
+                issues.append({"severity": "warning", "code": f"dependency_{dep['coverage']}", "message": f"{dep['name']}: {dep['note']}"[:400]})
+    ok = not any(i["severity"] == "error" for i in issues)
+    ctx.put(result={"ok": ok, "revision": ctx.revision, "directories": [], "databases": [], "issues": issues, "application": found, "checks": [c.as_dict() for c in checks]})
+    for i in issues:
+        ctx.log("ERROR" if i["severity"] == "error" else "WARNING", f"preview {i['code']}: {i['message']}")
+    return "COMPLETED"
+
+
 def run_retention(ctx: JobContext) -> str:
     from ..services.retention import apply_retention
 
@@ -350,4 +451,6 @@ KINDS = {
     "export": run_export,
     "retention": run_retention,
     "source_preview": run_source_preview,
+    "app_discovery": run_app_discovery,
+    "app_restore_test": run_app_restore_test,
 }

@@ -103,6 +103,7 @@ def rebuild_snapshot_index(st: Settings) -> dict:
                 restic_snapshot_id=info.get("restic_snapshot_id"), verified_path=rel, logical_size=sum(f["size_bytes"] for f in data["files"]), file_count=len(data["files"]),
                 status="verified" if not data.get("warnings") else "verified_with_warnings", consistency_mode=data.get("consistency_mode", "best_effort"),
                 verification=data.get("verification", {}), config_revision=data.get("config_revision", 1),
+                consistency_class=data.get("consistency_class", "UNKNOWN"), verification_class=data.get("verification_class", "NOT_VERIFIED"), application=({"provider": data.get("provider"), "execution_id": data.get("execution_id"), **data["application"]} if data.get("application") else None),
             )  # fmt: skip
             s.add(snap)
             s.flush()

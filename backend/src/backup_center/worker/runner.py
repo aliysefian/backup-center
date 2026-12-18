@@ -284,7 +284,7 @@ class Worker:
             jobsvc.transition(s, job, "FAILED", str(err)[:300])
             src_id, kind = job.source_id, job.kind
         jobsvc.log_event(job_id, "ERROR", f"job failed [{err.code}]: {err}")
-        if kind in ("backup", "repository_check"):
+        if kind in ("backup", "repository_check") and not getattr(err, "notified", False):  # application runs already sent a specific event
             ev = "repository_corruption" if kind == "repository_check" else "backup_failed"
             name = ctx.cfg.name if ctx else src_id
             notify.notify(ev, f"{kind.replace('_', ' ').title()} of {name} failed", f"Job {job_id}: [{err.code}] {err}", source_id=src_id)

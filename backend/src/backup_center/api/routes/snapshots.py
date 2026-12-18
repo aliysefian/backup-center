@@ -133,12 +133,29 @@ def inventory(snap_id: str, s: DB, p: auth.Viewer) -> dict:
     }
 
 
+def _sensitive_paths(snap: Snapshot) -> set[str]:
+    """Files the manifest flags as secret-bearing (application configuration archives). Empty for classic snapshots."""
+    if not snap.application:
+        return set()
+    try:
+        data, _ok = snapsvc.load_manifest(get_settings(), snap)
+    except FileNotFoundError:
+        return {"gitlab/gitlab-config.tar", "gitlab/container-inspect.json", "gitlab/host-files.tar"}  # fail closed
+    return {f"gitlab/{a['name']}" for a in data.get("artifacts", []) if a.get("sensitive")}
+
+
 @router.get("/snapshots/{snap_id}/download")
-def download(snap_id: str, path: str, request: Request, s: DB, p: auth.Admin) -> StreamingResponse:
+def download(snap_id: str, path: str, request: Request, s: DB, p: auth.Admin, acknowledge_sensitive: bool = False) -> StreamingResponse:
     snap = _get(s, snap_id)
     entry = snapsvc.file_entry(s, snap_id, path)  # only files recorded in the verified manifest can be downloaded
     if entry is None:
         raise HTTPException(404, "file not part of this snapshot")
+    sensitive = _sensitive_paths(snap)
+    if entry.path in sensitive:
+        # configuration archives hold gitlab-secrets.json, TLS keys and environment files: an explicit, audited acknowledgement is required
+        if not acknowledge_sensitive:
+            raise HTTPException(409, "this file contains secrets (configuration / credentials). Repeat the request with acknowledge_sensitive=true to confirm; the download is audited.")
+        s.add(AuditLog(actor=p.name, action="snapshot.download_sensitive", target=f"{snap_id}:{entry.path}", ip=auth.client_ip(request)))
     try:
         stream, size = snapsvc.open_file_stream(get_settings(), snap, entry.path)
     except (FileNotFoundError, ValueError) as e:
@@ -177,6 +194,11 @@ def export(snap_id: str, body: ExportIn, request: Request, s: DB, p: auth.Admin)
     for r in body.resources:
         if ".." in r.split("/") or r.startswith("/") or "\x00" in r:
             raise HTTPException(422, f"invalid resource path {r!r}")
+    sensitive = _sensitive_paths(snap)
+    if sensitive and not body.acknowledge_sensitive:
+        wanted = [r.rstrip("/") for r in body.resources]
+        if not wanted or any(sp == w or sp.startswith(w + "/") for sp in sensitive for w in wanted):
+            raise HTTPException(409, "this export includes secret-bearing files (configuration / credentials): repeat with acknowledge_sensitive=true to confirm; the export is audited")
     req = RecoveryRequest(snapshot_id=snap_id, source_id=snap.source_id, resources=body.resources, mode="export", requested_by=p.name)
     s.add(req)
     s.flush()
@@ -185,7 +207,7 @@ def export(snap_id: str, body: ExportIn, request: Request, s: DB, p: auth.Admin)
     except jobsvc.ActiveJobExists as e:
         raise HTTPException(409, f"a job is already active for this source ({e.job_id})") from e
     req.job_id = job.id
-    auth.audit(s, p.name, "snapshot.export", snap_id, {"resources": body.resources, "request": req.id}, auth.client_ip(request))
+    auth.audit(s, p.name, "snapshot.export", snap_id, {"resources": body.resources, "request": req.id, "sensitive_acknowledged": body.acknowledge_sensitive and bool(sensitive)}, auth.client_ip(request))
     return job
 
 

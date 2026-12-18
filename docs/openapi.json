@@ -1493,6 +1493,16 @@
        "type": "string",
        "title": "Path"
       }
+     },
+     {
+      "name": "acknowledge_sensitive",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Acknowledge Sensitive"
+      }
      }
     ],
     "responses": {
@@ -1833,6 +1843,39 @@
         }
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "offsite"
+    ],
+    "summary": "Delete Repository",
+    "operationId": "delete_repository_api_v1_offsite_repositories__repo_id__delete",
+    "parameters": [
+     {
+      "name": "repo_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Repo Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
      },
      "422": {
       "description": "Validation Error",
@@ -3393,6 +3436,205 @@
      }
     }
    }
+  },
+  "/api/v1/applications": {
+   "get": {
+    "tags": [
+     "applications"
+    ],
+    "summary": "Applications",
+    "description": "Protected applications with their last native backup, last verified backup, RPO, readiness, dependencies and trends.",
+    "operationId": "applications_api_v1_applications_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Applications Api V1 Applications Get"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/jobs/{job_id}/execution": {
+   "get": {
+    "tags": [
+     "applications"
+    ],
+    "summary": "Execution",
+    "description": "Stage timeline of an application-aware backup (404 for classic jobs).",
+    "operationId": "execution_api_v1_jobs__job_id__execution_get",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Execution Api V1 Jobs  Job Id  Execution Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/sources/{source_id}/applications/discover": {
+   "post": {
+    "tags": [
+     "applications"
+    ],
+    "summary": "Discover",
+    "description": "Read-only discovery of application installations on the host of an existing source (runs as a worker job: SSH credentials stay in the worker).",
+    "operationId": "discover_api_v1_sources__source_id__applications_discover_post",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/snapshots/{snap_id}/recovery-readiness": {
+   "get": {
+    "tags": [
+     "applications"
+    ],
+    "summary": "Readiness",
+    "operationId": "readiness_api_v1_snapshots__snap_id__recovery_readiness_get",
+    "parameters": [
+     {
+      "name": "snap_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Snap Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Readiness Api V1 Snapshots  Snap Id  Recovery Readiness Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/snapshots/{snap_id}/application-restore-test": {
+   "post": {
+    "tags": [
+     "applications"
+    ],
+    "summary": "Restore Test",
+    "description": "Optional Level 3: restore the backup into an isolated GitLab on the configured restore host. Never touches production.",
+    "operationId": "restore_test_api_v1_snapshots__snap_id__application_restore_test_post",
+    "parameters": [
+     {
+      "name": "snap_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Snap Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -3454,6 +3696,12 @@
       "type": "array",
       "title": "Resources",
       "description": "paths inside the snapshot; empty = entire snapshot"
+     },
+     "acknowledge_sensitive": {
+      "type": "boolean",
+      "title": "Acknowledge Sensitive",
+      "description": "required when the export includes secret-bearing files (application configuration archives)",
+      "default": false
      }
     },
     "type": "object",
@@ -4305,6 +4553,112 @@
       ],
       "title": "Name"
      },
+     "bucket": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 255,
+        "minLength": 3,
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]+[a-zA-Z0-9]$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Bucket"
+     },
+     "endpoint": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Endpoint"
+     },
+     "region": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Region"
+     },
+     "prefix": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Prefix"
+     },
+     "addressing_style": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "auto",
+         "path",
+         "virtual"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Addressing Style"
+     },
+     "storage_class": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[A-Z0-9_]*$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Storage Class"
+     },
+     "server_side_encryption": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "AES256",
+         "aws:kms",
+         ""
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Server Side Encryption"
+     },
+     "kms_key_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Kms Key Id"
+     },
      "enabled": {
       "anyOf": [
        {
@@ -4636,6 +4990,28 @@
       "additionalProperties": true,
       "type": "object",
       "title": "Verification"
+     },
+     "consistency_class": {
+      "type": "string",
+      "title": "Consistency Class",
+      "default": "UNKNOWN"
+     },
+     "verification_class": {
+      "type": "string",
+      "title": "Verification Class",
+      "default": "NOT_VERIFIED"
+     },
+     "application": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Application"
      }
     },
     "type": "object",
