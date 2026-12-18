@@ -174,3 +174,16 @@ def test_coverage_and_summary_endpoints(srv, client):
     t = client.get("/api/v1/infrastructure/summary", headers=viewer).json()
     assert t["totals"]["databases"] == 3 and t["totals"]["protected_databases"] == 1 and t["totals"]["unprotected_databases"] == 2 and t["totals"]["database_coverage_percent"] == 33.3
     assert client.get("/api/v1/infrastructure/servers/nope/coverage", headers=viewer).status_code == 404
+
+
+def test_postgres_instance_details_endpoint(srv, client):
+    logical(auto_include_new=True)
+    viewer = login(client, "viewer")
+    with session_scope() as s:
+        iid = s.query(InfraResource).filter(InfraResource.key == "pg/sport/postgres/1").one().id
+    r = client.get(f"/api/v1/infrastructure/resources/{iid}/postgres", headers=viewer)
+    assert r.status_code == 200
+    d = r.json()
+    assert d["container"] == "sport-postgres-1" and d["pg"]["status"] == "confirmed" and d["totals"]["databases"] == 3 and d["totals"]["protected"] == 3
+    assert {x["name"] for x in d["databases"]} == {"sport_db", "analytics", "postgres"} and d["sources"] == ["pg-sport"] and d["last_successful_backup"] is None
+    assert client.get("/api/v1/infrastructure/resources/nope/postgres", headers=viewer).status_code == 404

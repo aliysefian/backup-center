@@ -148,6 +148,35 @@ def summary(s: DB, p: auth.Viewer) -> dict[str, Any]:
     return {"totals": total, "servers": per, "definition": "coverage % = protected / (all - excluded - not applicable); intentionally excluded resources are not failures"}
 
 
+@router.get("/resources/{resource_id}/postgres")
+def postgres_instance(resource_id: str, s: DB, p: auth.Viewer) -> dict[str, Any]:
+    """PostgreSQL instance details: version, databases with size / owner / coverage / last backup, and backup duration and size trends."""
+    from ...models import Job, Snapshot
+
+    r = s.get(InfraResource, resource_id)
+    if not r or r.kind != infra.KIND_PG:
+        raise HTTPException(404, "PostgreSQL instance not found")
+    cov = covsvc.evaluate(s, r.server_id)["resources"]
+    dbs = list(s.scalars(select(InfraResource).where(InfraResource.server_id == r.server_id, InfraResource.parent_key == r.key, InfraResource.kind == infra.KIND_DB).order_by(InfraResource.name)))
+    rows = [{"id": d.id, "name": d.name, "status": d.status, "excluded": d.excluded, **infra.pg_section(d), "coverage": cov.get(d.key)} for d in dbs]
+    covering = sorted({b["source_id"] for x in rows for b in (x["coverage"] or {}).get("by", []) if b["kind"] == "postgresql_logical"})
+    trend = []
+    for sid in covering:
+        for sn in s.scalars(select(Snapshot).where(Snapshot.source_id == sid, Snapshot.status != "expired").order_by(Snapshot.created_at.desc()).limit(14)):
+            j = s.get(Job, sn.job_id)
+            trend.append({"source_id": sid, "snapshot_id": sn.id, "at": sn.created_at, "size_bytes": sn.logical_size, "duration_s": round((j.finished_at - j.started_at).total_seconds(), 1) if j and j.finished_at and j.started_at else None,
+                          "verification_class": sn.verification_class, "partial": bool((sn.application or {}).get("partial"))})  # fmt: skip
+    nxt = [x for x in (s.get(Source, sid) for sid in covering) if x and x.next_run_at]
+    last_ok = max((t["at"] for t in trend if not t["partial"]), default=None)
+    d = (r.attrs or {}).get(infra.DOCKER) or {}
+    return {
+        "id": r.id, "key": r.key, "server_id": r.server_id, "name": r.name, "status": r.status, "container": d.get("container"), "compose": d.get("compose"), "state": d.get("state"),
+        "pg": infra.pg_section(r), "signals": d.get("signals"), "tools": d.get("tools"), "coverage": cov.get(r.key), "databases": rows,
+        "totals": {"databases": len(rows), "size_bytes": sum(int(x.get("size_bytes") or 0) for x in rows), "protected": sum(1 for x in rows if (x["coverage"] or {}).get("status") == "protected")},
+        "sources": covering, "last_successful_backup": last_ok, "next_run_at": min((x.next_run_at for x in nxt if x.next_run_at is not None), default=None), "trend": sorted(trend, key=lambda t: t["at"]),
+    }  # fmt: skip
+
+
 @router.patch("/resources/{resource_id}")
 def patch_resource(resource_id: str, body: ResourcePatch, request: Request, s: DB, p: auth.Admin) -> dict[str, Any]:
     """Mark a resource as intentionally not backed up (shown as Excluded, never counted as a failure)."""

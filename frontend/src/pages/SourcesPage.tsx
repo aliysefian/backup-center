@@ -119,7 +119,7 @@ export default function SourcesPage() {
                         <TableCell>{sch.enabled && s.enabled ? <span>{sch.times.join(", ")} <span className="text-muted-foreground">{sch.timezone}</span></span> : <span className="text-muted-foreground">manual only</span>}</TableCell>
                         <TableCell><Time value={s.enabled && sch.enabled ? s.next_run_at : null} tz={sch.timezone} /></TableCell>
                         <TableCell><Time value={s.last_verified_at} /></TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">{s.config.application ? <Pill tone="info">{s.config.application.type === "gitlab" ? "GitLab" : s.config.application.type} application</Pill> : <>{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</>}</TableCell>
+                        <TableCell className="whitespace-nowrap text-xs">{s.config.application ? <Pill tone="info">{({ gitlab: "GitLab", postgresql_logical: "PostgreSQL logical", compose_config: "Compose configuration" } as Record<string, string>)[s.config.application.type] ?? s.config.application.type}</Pill> : <>{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</>}</TableCell>
                         <TableCell><SecretChips s={s} /></TableCell>
                         <TableCell>
                           <div className="flex justify-end gap-1">

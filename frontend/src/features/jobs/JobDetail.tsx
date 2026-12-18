@@ -173,6 +173,7 @@ export default function JobDetailView() {
       <Card>
         <CardHeader>
           <CardTitle>Progress</CardTitle>
+          {job.deferral_reason && <Pill tone="warning">Deferred: {job.deferral_reason}</Pill>}
           {job.state === "RETRYING" && <Pill tone="warning">Retrying (attempt {job.attempt})</Pill>}
         </CardHeader>
         <CardContent className="space-y-4">

@@ -13,6 +13,13 @@ const SourcesPage = React.lazy(() => import("./pages/SourcesPage"));
 const SourceWizardPage = React.lazy(() => import("./pages/SourceWizardPage"));
 const GitLabWizardPage = React.lazy(() => import("./pages/GitLabWizardPage"));
 const ApplicationsPage = React.lazy(() => import("./pages/ApplicationsPage"));
+const PostgresWizardPage = React.lazy(() => import("./pages/PostgresWizardPage"));
+const ComposeConfigPage = React.lazy(() => import("./pages/ComposeConfigPage"));
+const GroupsPage = React.lazy(() => import("./pages/GroupsPage"));
+const GroupDetailPage = React.lazy(() => import("./pages/GroupDetailPage"));
+const GroupEditorPage = React.lazy(() => import("./pages/GroupEditorPage"));
+const InfrastructurePage = React.lazy(() => import("./pages/InfrastructurePage"));
+const PostgresInstancePage = React.lazy(() => import("./pages/PostgresInstancePage"));
 const JobsPage = React.lazy(() => import("./pages/JobsPage"));
 const JobDetailPage = React.lazy(() => import("./pages/JobDetailPage"));
 const SnapshotsPage = React.lazy(() => import("./pages/SnapshotsPage"));
@@ -75,7 +82,15 @@ function RoutedPages() {
       <Route path="/" element={<Protected><OverviewPage /></Protected>} />
       <Route path="/sources" element={<Protected><SourcesPage /></Protected>} />
       <Route path="/sources/new" element={<Protected min="admin"><SourceWizardPage /></Protected>} />
+      <Route path="/sources/new/postgresql" element={<Protected min="admin"><PostgresWizardPage /></Protected>} />
+      <Route path="/sources/new/compose" element={<Protected min="admin"><ComposeConfigPage /></Protected>} />
       <Route path="/sources/new/gitlab" element={<Protected min="admin"><GitLabWizardPage /></Protected>} />
+      <Route path="/groups" element={<Protected><GroupsPage /></Protected>} />
+      <Route path="/groups/new" element={<Protected min="admin"><GroupEditorPage /></Protected>} />
+      <Route path="/groups/:id" element={<Protected><GroupDetailPage /></Protected>} />
+      <Route path="/groups/:id/edit" element={<Protected min="admin"><GroupEditorPage /></Protected>} />
+      <Route path="/infrastructure" element={<Protected><InfrastructurePage /></Protected>} />
+      <Route path="/infrastructure/:serverId/postgres/:resourceId" element={<Protected><PostgresInstancePage /></Protected>} />
       <Route path="/applications" element={<Protected><ApplicationsPage /></Protected>} />
       <Route path="/sources/:id/edit" element={<Protected min="admin"><SourceWizardPage /></Protected>} />
       <Route path="/jobs" element={<Protected><JobsPage /></Protected>} />

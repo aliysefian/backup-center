@@ -174,14 +174,35 @@ def execution_detail(s: Session, job_id: str) -> dict[str, Any] | None:
         })  # fmt: skip
     rem = ex.remote or {}
     info = ex.info or {}
+    components = _components(ex)
     return {
         "execution_id": ex.id, "job_id": ex.job_id, "source_id": ex.source_id, "provider": ex.provider, "status": ex.status, "stages": stages,
         "remote": {"generation_runs": rem.get("generation_runs", 0), "exit_code": rem.get("exit_code"), "launched_at": rem.get("launched_at"), "finished_at": rem.get("finished_at"),
                    "quiesce_active": bool(rem.get("quiesce_active")), "state": _remote_state(ex)},
         "artifacts": [{"name": a["name"], "kind": a["kind"], "size": a["size"], "sha256": a["sha256"], "sensitive": bool((a.get("meta") or {}).get("sensitive"))} for a in ex.artifacts or []],
         "application": {k: info.get(k) for k in ("version", "edition", "image", "deployment_type")},
-        "remote_cleaned": ex.remote_cleaned,
+        "remote_cleaned": ex.remote_cleaned, "components": components,
     }  # fmt: skip
+
+
+def _components(ex: ApplicationExecution) -> list[dict[str, Any]]:
+    """Per-database state of a PostgreSQL execution (generation, transfer, failure), so a partial run is visible and a retry can be explained."""
+    pg = (ex.info or {}).get("pg") or {}
+    if not pg:
+        return []
+    transferred = ((ex.stages or {}).get("transfer") or {}).get("detail", {}).get("files", {})
+    failed = (ex.info or {}).get("failed_artifacts") or {}
+    out = []
+    items = [("globals", pg.get("globals") or {})] if (pg.get("globals") or {}).get("enabled") else []
+    items += [(n, d) for n, d in (pg.get("databases") or {}).items()]
+    for name, d in items:
+        f = d.get("file")
+        out.append({
+            "name": name, "kind": "globals" if name == "globals" and d is pg.get("globals") else "database", "generation": d.get("state"), "db_size_bytes": d.get("db_size_bytes"), "dump_bytes": d.get("dump_bytes"),
+            "transfer": "failed" if f in failed else ("completed" if f in transferred else ("pending" if d.get("state") == "generated" else "n/a")), "error": d.get("error") or failed.get(f),
+            "pg_dump_runs": ((ex.remote or {}).get(d.get("tag", "")) or {}).get("runs", 0),
+        })  # fmt: skip
+    return out
 
 
 def _remote_state(ex: ApplicationExecution) -> str:
