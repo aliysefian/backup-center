@@ -34,7 +34,17 @@ flowchart TD
 **Read-only Export → Register a server.** Server id `prod1`, name, host `203.0.113.50`, account `backup-export`, and *pin the key to* `203.0.113.10`.
 You get a **public key** and its fingerprint. A key pair is generated for this server only; the private key stays in Backup Center and is never shown. Save the public key on the server as `/tmp/backup-center.pub`.
 
-## Step 2. Download and verify the toolkit (server)
+## Step 2. Get and verify the toolkit (server)
+Get the toolkit. **Option A, always available:** build it on a trusted machine from a checkout of this repository, copy it to the server, and verify the copy:
+```bash
+git clone https://github.com/aliysefian/backup-center && cd backup-center
+git checkout <the commit or tag you reviewed>
+bash tools/backup-export/release.sh dist          # writes dist/backup-export-1.0.0.tar.gz and .sha256
+scp dist/backup-export-1.0.0.tar.gz* you@server:/tmp/
+```
+The build is reproducible: building it twice, or on two machines, gives the same checksum, so you can compare. **Option B:** once a release `export-v1.0.0` has been published (the `release-export` workflow does this when a tag is pushed), download the `.tar.gz` and `.sha256` from the repository's *Releases* page.
+
+Then, on the server:
 ```bash
 sha256sum -c backup-export-1.0.0.tar.gz.sha256      # must print: OK
 tar xzf backup-export-1.0.0.tar.gz && cd backup-export-1.0.0

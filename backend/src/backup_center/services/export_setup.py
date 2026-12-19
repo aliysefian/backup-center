@@ -122,7 +122,7 @@ def render_config(server_id: str, *, postgresql: list[dict[str, Any]] | None = N
 
 def install_steps(server_id: str, host: str, public_key: str, fp: str, release_url: str = "https://github.com/aliysefian/backup-center/releases") -> list[dict[str, Any]]:
     return [
-        {"title": "Download and verify the toolkit release", "commands": [f"# {release_url}  (backup-export-<version>.tar.gz and its .sha256)", "sha256sum -c backup-export-<version>.tar.gz.sha256", "tar xzf backup-export-<version>.tar.gz && cd backup-export-<version>"]},
+        {"title": "Get and verify the toolkit", "commands": ["# build it on a trusted machine: git clone the repository, then: bash tools/backup-export/release.sh dist   (or download a published release from " + release_url + ")", "sha256sum -c backup-export-<version>.tar.gz.sha256", "tar xzf backup-export-<version>.tar.gz && cd backup-export-<version>"]},
         {"title": "Install it (as a production administrator)", "commands": ["echo '" + authorized_keys_line(public_key).split(" ", 1)[1] + "' > /tmp/backup-center.pub", "sudo ./install.sh --pubkey-file /tmp/backup-center.pub --from-ip <BACKUP_CENTER_IP>"], "note": f"The key fingerprint is {fp}. Nothing is scheduled by the installer."},
         {"title": "Review the configuration", "commands": ["sudo editor /etc/backup-export/config.yaml", "sudo backup-export validate-config"], "note": "Use the proposed configuration from this wizard as a starting point."},
         {"title": "Run one export by hand", "commands": ["sudo backup-export run --source <source-id>", "sudo backup-export list"]},
