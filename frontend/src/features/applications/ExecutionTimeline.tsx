@@ -101,6 +101,22 @@ export function ExecutionTimeline({ execution, jobActive, resources = [] }: { ex
             );
           })}
         </ol>
+        {(execution.components ?? []).length > 0 && (
+          <table className="w-full text-xs" aria-label="Databases">
+            <thead><tr className="text-left text-muted-foreground"><th className="py-1">Database</th><th>Dump</th><th>Size</th><th>Transfer</th><th>pg_dump runs</th></tr></thead>
+            <tbody>
+              {(execution.components ?? []).map((c) => (
+                <tr key={`${c.kind}:${c.name}`} data-testid="execution-component" className="border-t align-top">
+                  <td className="py-1 font-mono">{c.kind === "globals" ? "globals (roles)" : c.name}</td>
+                  <td><Pill tone={c.generation === "generated" ? "success" : c.generation === "failed" ? "danger" : c.generation === "generating" ? "info" : "neutral"}>{c.generation ?? "pending"}</Pill></td>
+                  <td>{c.dump_bytes != null ? formatBytes(c.dump_bytes) : "—"}{c.db_size_bytes != null && <span className="text-muted-foreground"> of {formatBytes(c.db_size_bytes)}</span>}</td>
+                  <td><Pill tone={c.transfer === "completed" ? "success" : c.transfer === "failed" ? "danger" : "neutral"}>{c.transfer}</Pill></td>
+                  <td>{c.pg_dump_runs}{c.error && <span className="block break-words text-danger">{"message" in c.error ? c.error.message : "reason" in c.error ? c.error.reason : ""}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         {execution.artifacts.length > 0 && (
           <ul className="flex flex-wrap gap-2 text-xs" aria-label="Artifacts">
             {execution.artifacts.map((a) => (

@@ -64,6 +64,12 @@ previous image.** Backup data (`verified/`, `repositories/`) is never modified b
 * **Restore:** restore the pre-upgrade `metadata.db`. Snapshots created by GitLab sources after the upgrade then disappear from the inventory (their files stay in the repository); `backup-center admin rebuild-index` re-creates them from the signed manifests.
 * **Rollback:** restore the pre-upgrade metadata database and start the previous image. `downgrade()` refuses. An older image rejects a source saved with an `application` section (strict config validation): delete or disable GitLab sources before rolling back.
 
+## 0009 infrastructure inventory
+
+* **Migration:** adds `infra_servers`, `infra_resources`, `infra_discovery_runs`, `backup_groups`, `backup_group_components` and `backup_group_runs`, and three nullable columns on `jobs` (`server_key`, `deferred_until`, `deferral_reason`). The partial unique index "one active job per source" is dropped and recreated so that the read-only job kinds `app_discovery` and `infra_discovery` do not conflict with an active backup (exactly one active non-read-only job per source is still enforced by the database). No existing row is modified; sources, jobs, schedules, snapshots and repositories are untouched.
+* **Restore:** restore the pre-upgrade `metadata.db`. Discovered inventory is lost and is rebuilt by running discovery again; backup data is unaffected.
+* **Rollback:** restore the pre-upgrade metadata database and start the previous image. `downgrade()` refuses. An older image rejects sources and jobs that use the new provider types (`postgresql_logical`, `compose_config`): disable or delete them first.
+
 ## Releases without a migration
 
 Source completeness checks (`directories[].expectations`), recovery objectives (`objectives`), multiple schedule times

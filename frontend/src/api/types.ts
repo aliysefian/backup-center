@@ -84,6 +84,8 @@ export interface Job {
   warnings: string[];
   cancel_requested: boolean;
   requested_by: string | null;
+  deferral_reason?: string | null;
+  deferred_until?: string | null;
 }
 
 export interface JobDetail extends Job {
@@ -132,7 +134,7 @@ export interface Snapshot {
   application?: { provider?: string; name?: string; version?: string | null; edition?: string | null; backup_version?: string | null; deployment_type?: string } | null;
 }
 
-export type ConsistencyClass = "UNKNOWN" | "LIVE_FILE_COPY" | "CRASH_CONSISTENT" | "APPLICATION_NATIVE" | "APPLICATION_QUIESCED";
+export type ConsistencyClass = "UNKNOWN" | "LIVE_FILE_COPY" | "CRASH_CONSISTENT" | "APPLICATION_NATIVE" | "APPLICATION_QUIESCED" | "DATABASE_LOGICAL";
 export type VerificationClass = "NOT_VERIFIED" | "CHECKSUM_VERIFIED" | "STRUCTURE_VERIFIED" | "RESTORE_VERIFIED" | "VERIFICATION_FAILED";
 
 /* ------------------------------------------------------------------ source config */
@@ -266,6 +268,57 @@ export interface GitLabConfig {
   restore_verification: RestoreVerificationConfig | null;
   capture_inventory: boolean;
 }
+export interface PostgresLogicalConfig {
+  type: "postgresql_logical";
+  deployment: "docker" | "docker-compose";
+  container: string | null;
+  compose_file: string | null;
+  compose_project_directory: string | null;
+  compose_project: string | null;
+  compose_service: string | null;
+  infra_resource_key: string | null;
+  maintenance_database: string;
+  host: string;
+  port: number;
+  username: string;
+  auth: "none" | "password_file" | "container_file";
+  container_password_file: string | null;
+  databases: string[];
+  exclude_databases: string[];
+  auto_include_new: boolean;
+  compression: number;
+  globals_enabled: boolean;
+  globals_role_passwords: boolean;
+  nice: number;
+  instance_slots: number;
+  lock_wait_timeout_seconds: number;
+  verify_archives: boolean;
+  expected_extensions: Record<string, string[]>;
+  backup_timeout_seconds: number;
+  transfer_timeout_seconds: number;
+  stage_retry_attempts: number;
+  stage_retry_base_seconds: number;
+  hooks: Record<string, HookConfig[]>;
+  acknowledged_dependencies: string[];
+  remove_remote_artifact: boolean;
+}
+export interface ComposeConfigApp {
+  type: "compose_config";
+  project: string;
+  infra_resource_key: string | null;
+  config_files: string[];
+  env_files: string[];
+  extra_files: string[];
+  include_metadata: boolean;
+  hooks: Record<string, HookConfig[]>;
+  acknowledged_dependencies: string[];
+  backup_timeout_seconds: number;
+  transfer_timeout_seconds: number;
+  stage_retry_attempts: number;
+  stage_retry_base_seconds: number;
+  remove_remote_artifact: boolean;
+}
+export type ApplicationConfig = GitLabConfig | PostgresLogicalConfig | ComposeConfigApp;
 export interface SourceConfig {
   id: string;
   name: string;
@@ -283,7 +336,7 @@ export interface SourceConfig {
   postgresql: PostgresConfig | null;
   directories: DirectoryConfig[];
   docker?: DockerConfig | null;
-  application?: GitLabConfig | null;
+  application?: ApplicationConfig | null;
   schedule: ScheduleConfig;
   verification: VerificationConfig;
   retention: RetentionConfig;
@@ -619,7 +672,18 @@ export interface ExecutionStage {
   retry_reason: string | null;
   error: { code?: string; message?: string; transient?: boolean } | null;
 }
+export interface ExecutionComponent {
+  name: string;
+  kind: "database" | "globals";
+  generation: "pending" | "generating" | "generated" | "failed" | "disabled" | null;
+  db_size_bytes: number | null;
+  dump_bytes: number | null;
+  transfer: "pending" | "completed" | "failed" | "n/a";
+  error: { code?: string; message?: string } | { stage?: string; reason?: string } | null;
+  pg_dump_runs: number;
+}
 export interface ExecutionDetail {
+  components?: ExecutionComponent[];
   execution_id: string;
   job_id: string;
   source_id: string;
@@ -693,4 +757,190 @@ export interface DiscoveredInstall {
   runners_detected: string[];
   suggested_config: Partial<GitLabConfig>;
   incomplete: string[];
+}
+
+/* ------------------------------------------------------------------ infrastructure, coverage, groups */
+export type CoverageStatus = "protected" | "partially_protected" | "not_protected" | "excluded" | "unsupported" | "unknown" | "not_applicable";
+export interface Coverage {
+  status: CoverageStatus;
+  method: string | null;
+  by: { source_id: string; name: string; kind: string; enabled: boolean }[];
+  notes: string[];
+  config?: CoverageStatus;
+  last_backup_at?: string | null;
+  age_seconds?: number | null;
+  stale?: boolean | null;
+  verification_class?: VerificationClass;
+}
+export interface ServerPolicy {
+  max_concurrent_backups?: number | null;
+  max_concurrent_database_backups?: number | null;
+  max_concurrent_transfers?: number | null;
+  max_per_instance?: number;
+  min_free_disk_percent?: number | null;
+  max_transfer_bandwidth_mbps?: number | null;
+  defer_on_high_load?: boolean;
+  load_threshold?: number | null;
+  max_deferral_minutes?: number;
+  window_start?: string | null;
+  window_end?: string | null;
+  window_timezone?: string | null;
+  jitter_seconds?: number;
+  priority?: number;
+}
+export interface InfraServer {
+  id: string;
+  name: string;
+  connection_source_id: string;
+  host: string | null;
+  port: number | null;
+  username: string | null;
+  policy: ServerPolicy;
+  discovery: { scheduled?: boolean; interval_hours?: number; docker?: { server_version?: string; engine_id?: string } };
+  last_discovery_at: string | null;
+  last_discovery_status: string | null;
+  counts: Record<string, number>;
+  missing: number;
+}
+export interface InfraNode {
+  id: string;
+  key: string;
+  kind: "compose_project" | "service" | "container" | "volume" | "pg_instance" | "pg_database";
+  name: string;
+  status: "present" | "missing";
+  excluded: boolean;
+  parent_key: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  changed_at: string;
+  missing_since: string | null;
+  docker: Record<string, unknown> & { image?: string; image_digests?: string[]; state?: string; health?: string | null; mounts?: { type: string; source: string | null; destination: string; name: string | null }[]; compose?: { project?: string; service?: string; config_files?: string[]; working_dir?: string | null } | null; config_files?: string[]; working_dir?: string | null; replicas?: number; running?: number; services?: string[]; images?: string[]; container?: string; signals?: string[]; tools?: Record<string, string> };
+  pg: Record<string, unknown> & { status?: string; server_version?: string; size_bytes?: number | null; owner?: string; extensions?: string[]; backup_ready?: boolean | null; problems?: string[] };
+}
+export interface InfraTree {
+  server_id: string;
+  compose_projects: (InfraNode & { services: (InfraNode & { containers: InfraNode[]; postgres: InfraNode[] })[]; volumes: InfraNode[] })[];
+  standalone: (InfraNode & { postgres: InfraNode[] })[];
+  volumes: InfraNode[];
+  postgres_instances: (InfraNode & { databases: InfraNode[] })[];
+  counts: Record<string, number>;
+}
+export interface InfraCoverage {
+  resources: Record<string, Coverage>;
+  summary: InfraServerSummary;
+  evaluated_at: string;
+}
+export interface InfraServerSummary {
+  server_id: string;
+  name?: string;
+  compose_projects: number;
+  postgres_instances: number;
+  databases: number;
+  protected_databases: number;
+  unprotected_databases: number;
+  excluded_databases: number;
+  partially_protected_projects: number;
+  failed_sources: string[];
+  stale_backups: number;
+  restore_verified_backups: number;
+  coverage_percent: { databases: number | null; volumes: number | null; compose_projects: number | null };
+  last_discovery_at?: string | null;
+  last_discovery_status?: string | null;
+}
+export interface InfraSummary {
+  totals: Record<string, number | string[] | null> & { registered_servers: number; failed_sources: string[]; database_coverage_percent: number | null };
+  servers: InfraServerSummary[];
+  definition: string;
+}
+export interface InfraRun {
+  id: string;
+  job_id: string | null;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  counts: Record<string, number> | null;
+  diff: Record<string, { key: string; kind: string; name: string; from?: unknown; to?: unknown }[]> | null;
+  warnings: string[];
+  error: string | null;
+}
+export interface PgInstanceDetail {
+  id: string;
+  key: string;
+  server_id: string;
+  name: string;
+  status: string;
+  container: string | null;
+  compose: { project?: string; service?: string } | null;
+  state: string | null;
+  pg: InfraNode["pg"];
+  tools: Record<string, string> | null;
+  coverage: Coverage | null;
+  databases: (InfraNode["pg"] & { id: string; name: string; status: string; excluded: boolean; coverage: Coverage | null })[];
+  totals: { databases: number; size_bytes: number; protected: number };
+  sources: string[];
+  last_successful_backup: string | null;
+  next_run_at: string | null;
+  trend: { source_id: string; snapshot_id: string; at: string; size_bytes: number; duration_s: number | null; verification_class: VerificationClass; partial: boolean }[];
+}
+export interface PgDiscovery {
+  instance: { container: string; server_version: string; client_version: string; user: string; superuser: boolean; bypass_rls: boolean; port: number; confirmed: boolean; unsupported_names: number };
+  databases: { name: string; size_bytes: number | null; owner: string; encoding: string; collate: string; ctype: string; can_connect: boolean; approved: boolean; excluded: boolean; in_scope: boolean; extensions: string[]; backup_ready: boolean | null; problems: string[]; large_objects?: number }[];
+  scope: { selected: string[]; new_unprotected: string[]; missing_approved: string[]; excluded: string[]; inaccessible: string[] };
+}
+export type GroupExecution = "RUNNING" | "SUCCESSFUL" | "PARTIALLY_SUCCESSFUL" | "FAILED" | "CANCELLED" | "NOT_RUN";
+export type GroupProtection = "PROTECTED" | "PARTIALLY_PROTECTED" | "NOT_PROTECTED";
+export interface GroupComponent {
+  id: string;
+  source_id: string;
+  label: string;
+  role: string;
+  required: boolean;
+  position: number;
+  depends_on: string[];
+  source_enabled: boolean;
+  provider: string;
+  last_snapshot_id: string | null;
+  last_backup_at: string | null;
+  age_seconds: number | null;
+  rpo_hours: number;
+  stale: boolean;
+  partial: boolean;
+  protected: boolean;
+  verification_class: VerificationClass | null;
+  consistency_class: ConsistencyClass | null;
+  last_job_state: string | null;
+  last_job_id: string | null;
+}
+export interface GroupRun {
+  id: string;
+  group_id: string;
+  trigger: string;
+  retry_of: string | null;
+  state: string;
+  components: Record<string, { state: string; job_id: string | null; snapshot_id: string | null; error: string | null; reused: boolean; adopted: boolean; source_id: string }>;
+  requested_by: string | null;
+  started_at: string;
+  finished_at: string | null;
+  summary: string | null;
+}
+export interface GroupOverview {
+  id: string;
+  name: string;
+  description: string;
+  server_id: string | null;
+  compose_project: string | null;
+  enabled: boolean;
+  schedule: Partial<ScheduleConfig>;
+  options: { reuse_recent_minutes?: number };
+  next_run_at: string | null;
+  components: GroupComponent[];
+  protection: GroupProtection;
+  execution: GroupExecution;
+  stale: boolean;
+  verification_required: boolean;
+  coverage_gaps: string[];
+  last_successful_run_at: string | null;
+  last_run: GroupRun | null;
+  recovery_readiness: "ready" | "ready_with_gaps" | "not_ready";
+  note: string;
 }

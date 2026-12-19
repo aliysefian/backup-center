@@ -48,6 +48,8 @@ def recovery_readiness(s: Session, st: Settings, snap: Snapshot) -> dict[str, An
         return {"snapshot_id": snap.id, "status": "unknown", "reason": "manifest missing on storage", "checks": [], "prerequisites": [], "instructions": []}
     if "application" not in manifest:
         return {"snapshot_id": snap.id, "status": "not_applicable", "reason": "not an application-aware backup", "checks": [], "prerequisites": [], "instructions": []}
+    if manifest.get("provider") == "postgresql_logical":
+        return _pg_readiness(s, snap, manifest, sig_ok)
     app = manifest["application"]
     cov = manifest.get("configuration_coverage") or {}
     items = cov.get("items") or {}
@@ -105,6 +107,51 @@ def recovery_readiness(s: Session, st: Settings, snap: Snapshot) -> dict[str, An
     }  # fmt: skip
 
 
+def _pg_readiness(s: Session, snap: Snapshot, manifest: dict[str, Any], sig_ok: bool) -> dict[str, Any]:
+    """Level 3 for PostgreSQL logical backups: can the stored artifacts recreate the databases, and what must the operator provide?"""
+    pgm = manifest.get("postgresql") or {}
+    dbs = manifest.get("databases") or []
+    glob = manifest.get("global_objects") or {}
+    scope = manifest.get("scope") or {}
+    ver = manifest.get("verification") or {}
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, ok: bool, detail: str, severity: str = "error") -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail, "severity": severity})
+
+    ok_dbs = [d for d in dbs if d.get("state") == "backed_up"]
+    bad_dbs = [d for d in dbs if d.get("state") != "backed_up"]
+    add("manifest signature", bool(sig_ok), "valid" if sig_ok else "INVALID: the manifest was modified or the signing key changed")
+    add("artifact integrity (level 1)", bool(ver.get("checksum_passed") and ver.get("archive_valid")), "SHA-256 and pg_restore --list verified" if ver.get("checksum_passed") and ver.get("archive_valid") else "not verified")
+    add("PostgreSQL version recorded", bool(pgm.get("server_version")), pgm.get("server_version") or "unknown: the compatible server version cannot be determined")
+    add("databases backed up", bool(ok_dbs) and not bad_dbs, f"{len(ok_dbs)} of {len(dbs)}" + (f"; failed: {', '.join(d['name'] for d in bad_dbs)}" if bad_dbs else ""))
+    add("global objects (roles, memberships, tablespaces)", bool(glob.get("included")), "included" if glob.get("included") else "NOT included: ownership and permissions cannot be restored without recreating the roles by other means", "warning")
+    if scope.get("new_unprotected"):
+        add("databases outside the backup scope", False, ", ".join(scope["new_unprotected"][:10]), "warning")
+    exts = sorted({e for d in ok_dbs for e in d.get("extensions") or [] if e != "plpgsql"})
+    if exts:
+        add("extensions required on the target", False, ", ".join(exts) + ": they must be installed on the target server before pg_restore", "warning")
+    add("point-in-time recovery", False, "not available: a logical backup restores the state at the time of each dump", "warning")
+    rv = latest_restore_verification(s, snap.id)
+    add("restore verification (level 4)", bool(rv and rv.status == "passed"), "passed" if rv and rv.status == "passed" else ("FAILED: see the verification report" if rv else "not performed: this backup is not proven restorable"), "warning" if not rv else "error")
+    errors = [c for c in checks if not c["ok"] and c["severity"] == "error"]
+    warnings = [c for c in checks if not c["ok"] and c["severity"] == "warning"]
+    major = str(pgm.get("server_version") or "").split(" ")[1].split(".")[0] if len(str(pgm.get("server_version") or "").split(" ")) > 1 else "N"
+    cmds = [
+        {"title": "1. Prepare the target (never the production database)", "commands": [f"# PostgreSQL {major} or newer, with these extensions available: {', '.join(exts) or '(none beyond plpgsql)'}", "# an EMPTY instance, or one whose databases you are prepared to overwrite"]},
+        {"title": "2. Recreate the global objects (roles first)", "commands": ["psql -U postgres -X -d postgres -f postgresql/globals.sql   # tablespace directories must exist; errors for roles that already exist are harmless"] if glob.get("included") else ["# no globals artifact: create the roles named in instance.json before restoring"]},
+        {"title": "3. Restore every database", "commands": [f"createdb -U postgres -T template0 -E {d.get('encoding') or 'UTF8'} --lc-collate={d.get('collate') or 'C'} --lc-ctype={d.get('ctype') or 'C'} -O {d.get('owner') or 'postgres'} <{d['name']}>\npg_restore -U postgres --exit-on-error -d <{d['name']}> postgresql/{d['artifact']}" for d in ok_dbs]},
+        {"title": "4. Check", "commands": ["# compare table counts with the source, run the application's migrations/checks, and keep the dumps until the check passed", "# a database name with special characters must be passed as -d \"dbname='<escaped name>'\" (see manifest)"]},
+    ]
+    return {
+        "snapshot_id": snap.id, "status": "not_ready" if errors else ("ready_with_gaps" if warnings else "ready"), "application": manifest.get("application"), "consistency_class": snap.consistency_class,
+        "verification_class": snap.verification_class, "checks": checks, "backup_name": None,
+        "prerequisites": [*(manifest.get("recovery_requirements") or []), *[f"{c['name']}: {c['detail']}" for c in warnings if c["name"].startswith("databases outside")]],
+        "instructions": cmds, "restore_verification": ({"status": rv.status, "at": (rv.finished_at or rv.started_at).isoformat(), "duration_s": (rv.details or {}).get("duration_s")} if rv else None),
+        "source": "Logical backup: restores each database as it was when its dump started. There is no point-in-time recovery, and databases were not dumped atomically with each other. Verify the procedure against the documentation of your PostgreSQL version.",
+    }  # fmt: skip
+
+
 def _backup_name(manifest: dict[str, Any]) -> str:
     from ..providers.application.gitlab.remote import backup_name
 
@@ -127,14 +174,35 @@ def execution_detail(s: Session, job_id: str) -> dict[str, Any] | None:
         })  # fmt: skip
     rem = ex.remote or {}
     info = ex.info or {}
+    components = _components(ex)
     return {
         "execution_id": ex.id, "job_id": ex.job_id, "source_id": ex.source_id, "provider": ex.provider, "status": ex.status, "stages": stages,
         "remote": {"generation_runs": rem.get("generation_runs", 0), "exit_code": rem.get("exit_code"), "launched_at": rem.get("launched_at"), "finished_at": rem.get("finished_at"),
                    "quiesce_active": bool(rem.get("quiesce_active")), "state": _remote_state(ex)},
         "artifacts": [{"name": a["name"], "kind": a["kind"], "size": a["size"], "sha256": a["sha256"], "sensitive": bool((a.get("meta") or {}).get("sensitive"))} for a in ex.artifacts or []],
         "application": {k: info.get(k) for k in ("version", "edition", "image", "deployment_type")},
-        "remote_cleaned": ex.remote_cleaned,
+        "remote_cleaned": ex.remote_cleaned, "components": components,
     }  # fmt: skip
+
+
+def _components(ex: ApplicationExecution) -> list[dict[str, Any]]:
+    """Per-database state of a PostgreSQL execution (generation, transfer, failure), so a partial run is visible and a retry can be explained."""
+    pg = (ex.info or {}).get("pg") or {}
+    if not pg:
+        return []
+    transferred = ((ex.stages or {}).get("transfer") or {}).get("detail", {}).get("files", {})
+    failed = (ex.info or {}).get("failed_artifacts") or {}
+    out = []
+    items = [("globals", pg.get("globals") or {})] if (pg.get("globals") or {}).get("enabled") else []
+    items += [(n, d) for n, d in (pg.get("databases") or {}).items()]
+    for name, d in items:
+        f = d.get("file")
+        out.append({
+            "name": name, "kind": "globals" if name == "globals" and d is pg.get("globals") else "database", "generation": d.get("state"), "db_size_bytes": d.get("db_size_bytes"), "dump_bytes": d.get("dump_bytes"),
+            "transfer": "failed" if f in failed else ("completed" if f in transferred else ("pending" if d.get("state") == "generated" else "n/a")), "error": d.get("error") or failed.get(f),
+            "pg_dump_runs": ((ex.remote or {}).get(d.get("tag", "")) or {}).get("runs", 0),
+        })  # fmt: skip
+    return out
 
 
 def _remote_state(ex: ApplicationExecution) -> str:
@@ -189,7 +257,7 @@ def overview(s: Session, st: Settings) -> list[dict[str, Any]]:
             offsite.append({"repository": r.name, "state": rj.state if rj else "not_queued", "error": rj.error if rj else None})
         rv = latest_restore_verification(s, last.id) if last else None
         out.append({
-            "source_id": src.id, "name": src.name, "enabled": src.enabled, "provider": cfg.application.type, "deployment": cfg.application.deployment,
+            "source_id": src.id, "name": src.name, "enabled": src.enabled, "provider": cfg.application.type, "deployment": getattr(cfg.application, "deployment", None),
             "application": (last.application if last else None), "consistency_class": last.consistency_class if last else None, "verification_class": last.verification_class if last else None,
             "last_native_backup": {"snapshot_id": last.id, "at": last.created_at.isoformat(), "size": last.logical_size} if last else None,
             "last_verified_backup": {"snapshot_id": verified.id, "at": verified.created_at.isoformat(), "class": verified.verification_class} if verified else None,

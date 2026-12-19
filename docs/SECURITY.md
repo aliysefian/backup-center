@@ -73,6 +73,9 @@ Roles are ordered viewer < operator < admin; each includes the rights of the low
 | Application restore verification (isolated restore on a separate host) | no | no | yes |
 | Download or export secret-bearing artifacts (configuration archives): needs `acknowledge_sensitive`, audited | no | no | yes |
 | Application dashboard, execution timeline, recovery readiness | yes | yes | yes |
+| Infrastructure inventory, coverage, PostgreSQL instance details, backup groups and their runs (read) | yes | yes | yes |
+| Run infrastructure discovery (read-only job), run a backup group, retry failed group components | no | yes | yes |
+| Register/edit servers and their scheduling policy, exclude resources, create/edit/delete backup groups | no | no | yes |
 | Notification policy: read, change, send test | no | no | yes |
 | Audit log | no | no | yes |
 | Update global defaults | no | no | yes |

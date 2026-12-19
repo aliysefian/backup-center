@@ -31,3 +31,11 @@ def _load_builtin() -> None:
         from .gitlab.provider import GitLabProvider
 
         register("gitlab", GitLabProvider)
+    if "postgresql_logical" not in _PROVIDERS:
+        from .postgresql.provider import PostgresLogicalProvider
+
+        register("postgresql_logical", PostgresLogicalProvider)
+    if "compose_config" not in _PROVIDERS:
+        from .compose.provider import ComposeConfigProvider
+
+        register("compose_config", ComposeConfigProvider)

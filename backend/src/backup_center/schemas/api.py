@@ -103,6 +103,9 @@ class JobOut(ORM):
     cancel_requested: bool
     requested_by: str | None = None
     params: dict[str, Any] = {}
+    deferral_reason: str | None = None
+    deferred_until: datetime | None = None
+    server_key: str | None = None
 
 
 class JobDetail(JobOut):

@@ -3,7 +3,7 @@ import { api } from "./client";
 import type {
   AppSettings, AuditEntry, Compare, Dashboard, FileListing, Incident, ObjectivesHistory, SourceSetup, StorageHealth, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
   RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
-  AppOverviewItem, ExecutionDetail, Readiness,
+  AppOverviewItem, ExecutionDetail, Readiness, InfraServer, InfraTree, InfraCoverage, InfraSummary, InfraRun, PgInstanceDetail, GroupOverview, GroupRun, ServerPolicy,
 } from "./types";
 import { ACTIVE_STATES } from "./types";
 
@@ -148,3 +148,23 @@ export const useReadiness = (snapshotId: string | undefined, enabled = true) =>
   useQuery({ queryKey: ["snapshot", snapshotId, "readiness"], queryFn: () => api.get<Readiness>(`/snapshots/${snapshotId}/recovery-readiness`), enabled: !!snapshotId && enabled, retry: false });
 export const discoverApplications = (sourceId: string) => api.post<Job>(`/sources/${sourceId}/applications/discover`);
 export const startApplicationRestoreTest = (snapshotId: string) => api.post<Job>(`/snapshots/${snapshotId}/application-restore-test`);
+
+/* infrastructure, PostgreSQL, groups */
+export const useInfraSummary = () => useQuery({ queryKey: ["infra-summary"], queryFn: () => api.get<InfraSummary>("/infrastructure/summary"), refetchInterval: 30000 });
+export const useInfraServers = () => useQuery({ queryKey: ["infra-servers"], queryFn: () => api.get<{ items: InfraServer[] }>("/infrastructure/servers"), refetchInterval: 20000 });
+export const useInfraTree = (id: string | undefined, enabled = true) => useQuery({ queryKey: ["infra-tree", id], queryFn: () => api.get<InfraTree>(`/infrastructure/servers/${id}/tree`), enabled: !!id && enabled });
+export const useInfraCoverage = (id: string | undefined, enabled = true) => useQuery({ queryKey: ["infra-coverage", id], queryFn: () => api.get<InfraCoverage>(`/infrastructure/servers/${id}/coverage`), enabled: !!id && enabled });
+export const useInfraRuns = (id: string | undefined, enabled = true) => useQuery({ queryKey: ["infra-runs", id], queryFn: () => api.get<{ items: InfraRun[] }>(`/infrastructure/servers/${id}/runs`), enabled: !!id && enabled });
+export const usePgInstance = (resourceId: string | undefined) => useQuery({ queryKey: ["pg-instance", resourceId], queryFn: () => api.get<PgInstanceDetail>(`/infrastructure/resources/${resourceId}/postgres`), enabled: !!resourceId });
+export const registerServer = (b: { id?: string; name: string; connection_source_id: string }) => api.post<InfraServer>("/infrastructure/servers", b);
+export const patchServer = (id: string, b: { name?: string; policy?: ServerPolicy; discovery_scheduled?: boolean; discovery_interval_hours?: number }) => api.patch<InfraServer>(`/infrastructure/servers/${id}`, b);
+export const discoverServer = (id: string) => api.post<Job>(`/infrastructure/servers/${id}/discover`);
+export const patchResource = (id: string, excluded: boolean) => api.patch<{ id: string; excluded: boolean }>(`/infrastructure/resources/${id}`, { excluded });
+export const discoverDatabases = (sourceId: string) => api.post<Job>(`/sources/${sourceId}/applications/discover`);
+export const useGroups = () => useQuery({ queryKey: ["groups"], queryFn: () => api.get<{ items: GroupOverview[] }>("/groups"), refetchInterval: 15000 });
+export const useGroup = (id: string | undefined) => useQuery({ queryKey: ["group", id], queryFn: () => api.get<GroupOverview>(`/groups/${id}`), enabled: !!id, refetchInterval: 10000 });
+export const useGroupRuns = (id: string | undefined) => useQuery({ queryKey: ["group-runs", id], queryFn: () => api.get<{ items: GroupRun[] }>(`/groups/${id}/runs`), enabled: !!id, refetchInterval: 10000 });
+export const saveGroup = (id: string | null, b: Record<string, unknown>) => (id ? api.put<GroupOverview>(`/groups/${id}`, b) : api.post<GroupOverview>("/groups", b));
+export const deleteGroup = (id: string) => api.delete<void>(`/groups/${id}`);
+export const runGroup = (id: string) => api.post<GroupRun>(`/groups/${id}/run`);
+export const retryGroupRun = (id: string, runId: string) => api.post<GroupRun>(`/groups/${id}/runs/${runId}/retry`);

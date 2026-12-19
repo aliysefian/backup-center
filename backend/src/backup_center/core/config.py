@@ -445,60 +445,16 @@ class RestoreVerificationConfig(Strict):
         return v
 
 
-class GitLabConfig(Strict):
-    """GitLab (CE/EE) running in Docker or Docker Compose on the production host, backed up with `gitlab-backup create`.
-    Names and paths are validated here and quoted again at command construction; nothing is taken from the host without validation."""
+class ApplicationBase(Strict):
+    """Fields shared by every application-aware provider: timeouts, stage retries, hooks, acknowledged dependencies."""
 
-    type: Literal["gitlab"] = "gitlab"
-    deployment: Literal["docker", "docker-compose"] = "docker"
-    container: str | None = None  # deployment=docker
-    compose_file: str | None = None  # deployment=docker-compose (absolute path on the host)
-    compose_project_directory: str | None = None
-    compose_project: str | None = None
-    compose_service: str | None = None
-    backup_path: str = "/var/opt/gitlab/backups"  # inside the container (gitlab_rails['backup_path'])
-    config_path: str = "/etc/gitlab"  # inside the container: gitlab.rb, gitlab-secrets.json, ssl/, trusted-certs/, ssh host keys
-    strategy: Literal["default", "copy"] = "default"  # copy: STRATEGY=copy (needs temporary space, avoids "file changed as we read it")
-    skip: list[str] = []  # SKIP=... components that are NOT part of the native backup
-    extra_files: list[str] = []  # absolute host paths archived with the configuration (compose file, .env, ...)
-    include_config: bool = True
-    consistency: Literal["none", "quiesce_workers"] = "none"  # quiesce_workers: stop puma+sidekiq during generation (explicit maintenance mode)
-    remove_remote_artifact: bool = True  # remove the generated archive from the GitLab backup directory once it is durably stored
+    remove_remote_artifact: bool = True  # remove generated artifacts from the application's own directories once durably stored
     backup_timeout_seconds: int = Field(default=6 * 3600, ge=300, le=7 * 86400)
     transfer_timeout_seconds: int = Field(default=6 * 3600, ge=300, le=7 * 86400)
     stage_retry_attempts: int = Field(default=3, ge=1, le=10)
     stage_retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     acknowledged_dependencies: list[str] = []  # external dependencies the administrator states are protected elsewhere
     hooks: dict[str, list[HookConfig]] = {}  # event -> commands (see HOOK_EVENTS)
-    restore_verification: RestoreVerificationConfig | None = None  # optional Level 3 (isolated restore on another host)
-    capture_inventory: bool = True  # read-only row counts / sample project paths from GitLab's database, used to validate a restore
-
-    @field_validator("container", "compose_project", "compose_service")
-    @classmethod
-    def _name(cls, v: str | None) -> str | None:
-        if v is not None and not RES_NAME_RE.match(v):
-            raise ValueError(f"invalid docker name: {v!r}")
-        return v
-
-    @field_validator("compose_file", "compose_project_directory", "backup_path", "config_path")
-    @classmethod
-    def _abs(cls, v: str | None) -> str | None:
-        return None if v is None else _abs_path(v, "path")
-
-    @field_validator("extra_files")
-    @classmethod
-    def _files(cls, v: list[str]) -> list[str]:
-        return [_abs_path(p, "path") for p in v]
-
-    @field_validator("skip")
-    @classmethod
-    def _skip(cls, v: list[str]) -> list[str]:
-        bad = [t for t in v if t not in GITLAB_SKIP_TOKENS]
-        if bad:
-            raise ValueError(f"unknown SKIP component(s) {bad}; allowed: {', '.join(GITLAB_SKIP_TOKENS)}")
-        if len(set(v)) != len(v):
-            raise ValueError("duplicate skip components")
-        return v
 
     @field_validator("hooks")
     @classmethod
@@ -518,12 +474,213 @@ class GitLabConfig(Strict):
                 raise ValueError(f"invalid dependency id {d!r}")
         return v
 
+
+class ContainerApplication(ApplicationBase):
+    """An application that runs in a Docker container or Compose service reached with `docker exec` / `docker compose exec`."""
+
+    deployment: Literal["docker", "docker-compose"] = "docker"
+    container: str | None = None  # deployment=docker
+    compose_file: str | None = None  # deployment=docker-compose (absolute path on the host)
+    compose_project_directory: str | None = None
+    compose_project: str | None = None
+    compose_service: str | None = None
+
+    @field_validator("container", "compose_project", "compose_service")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        if v is not None and not RES_NAME_RE.match(v):
+            raise ValueError(f"invalid docker name: {v!r}")
+        return v
+
+    @field_validator("compose_file", "compose_project_directory")
+    @classmethod
+    def _abs(cls, v: str | None) -> str | None:
+        return None if v is None else _abs_path(v, "path")
+
     @model_validator(mode="after")
-    def _chk(self) -> GitLabConfig:
+    def _deployment(self) -> ContainerApplication:
         if self.deployment == "docker" and not self.container:
             raise ValueError("deployment docker needs `container`")
         if self.deployment == "docker-compose" and not (self.compose_file and self.compose_service):
             raise ValueError("deployment docker-compose needs `compose_file` and `compose_service`")
+        return self
+
+
+class GitLabConfig(ContainerApplication):
+    """GitLab (CE/EE) running in Docker or Docker Compose on the production host, backed up with `gitlab-backup create`.
+    Names and paths are validated here and quoted again at command construction; nothing is taken from the host without validation."""
+
+    type: Literal["gitlab"] = "gitlab"
+    backup_path: str = "/var/opt/gitlab/backups"  # inside the container (gitlab_rails['backup_path'])
+    config_path: str = "/etc/gitlab"  # inside the container: gitlab.rb, gitlab-secrets.json, ssl/, trusted-certs/, ssh host keys
+    strategy: Literal["default", "copy"] = "default"  # copy: STRATEGY=copy (needs temporary space, avoids "file changed as we read it")
+    skip: list[str] = []  # SKIP=... components that are NOT part of the native backup
+    extra_files: list[str] = []  # absolute host paths archived with the configuration (compose file, .env, ...)
+    include_config: bool = True
+    consistency: Literal["none", "quiesce_workers"] = "none"  # quiesce_workers: stop puma+sidekiq during generation (explicit maintenance mode)
+    restore_verification: RestoreVerificationConfig | None = None  # optional Level 3 (isolated restore on another host)
+    capture_inventory: bool = True  # read-only row counts / sample project paths from GitLab's database, used to validate a restore
+
+    @field_validator("backup_path", "config_path")
+    @classmethod
+    def _inside(cls, v: str) -> str:
+        return _abs_path(v, "path")
+
+    @field_validator("extra_files")
+    @classmethod
+    def _files(cls, v: list[str]) -> list[str]:
+        return [_abs_path(p, "path") for p in v]
+
+    @field_validator("skip")
+    @classmethod
+    def _skip(cls, v: list[str]) -> list[str]:
+        bad = [t for t in v if t not in GITLAB_SKIP_TOKENS]
+        if bad:
+            raise ValueError(f"unknown SKIP component(s) {bad}; allowed: {', '.join(GITLAB_SKIP_TOKENS)}")
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate skip components")
+        return v
+
+
+
+_DBNAME_BAD = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def check_database_name(v: str) -> str:
+    """Any PostgreSQL database name is acceptable as DATA (it is always passed as a quoted conninfo value, never as a bare argument), but
+    control characters and names longer than the 63 bytes PostgreSQL allows are rejected."""
+    if not v or len(v.encode()) > 63 or _DBNAME_BAD.search(v):
+        raise ValueError(f"invalid database name {v!r}")
+    return v
+
+
+class PostgresLogicalConfig(ContainerApplication):
+    """PostgreSQL in a container, backed up with pg_dump (custom format) and optional pg_dumpall --globals-only. Logical backups only:
+    no WAL, no PITR, no physical copy of the data directory, nothing on the server is paused, stopped or reconfigured."""
+
+    type: Literal["postgresql_logical"] = "postgresql_logical"
+    infra_resource_key: str | None = None  # stable key of the discovered instance (coverage, discovery link)
+    maintenance_database: str = "postgres"  # database used for catalog queries and the globals dump (not backed up unless approved)
+    host: str = ""  # "" = Unix socket inside the container; otherwise a host as seen from inside it (e.g. 127.0.0.1)
+    port: int = Field(default=5432, ge=1, le=65535)
+    username: str
+    auth: Literal["none", "password_file", "container_file"] = "none"  # none = trust/peer over the socket
+    password_file: str | None = None  # local secret file on the backup server (write-only via the API); sent over SSH stdin, never argv or disk
+    container_password_file: str | None = None  # absolute path INSIDE the container (Docker secret); read there, never copied
+    databases: list[str] = []  # approved databases
+    exclude_databases: list[str] = []  # never backed up and never reported as unprotected
+    auto_include_new: bool = False  # include databases created later without asking (off unless an administrator enables it)
+    compression: int = Field(default=6, ge=0, le=9)
+    globals_enabled: bool = True
+    globals_role_passwords: bool = False  # True needs a superuser and puts password hashes in the artifact
+    nice: int = Field(default=10, ge=0, le=19)
+    instance_slots: int = Field(default=1, ge=1, le=8)  # dumps of this instance that Backup Center runs may have in flight at once (default: sequential)
+    lock_wait_timeout_seconds: int = Field(default=60, ge=1, le=3600)  # pg_dump --lock-wait-timeout: bounded waits instead of blocking
+    verify_archives: bool = True  # pg_restore --list on the transferred dump
+    expected_extensions: dict[str, list[str]] = {}  # database -> extensions that must be present (recovery prerequisites)
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        if v and (not HOST_RE.match(v) or v.startswith("-")):
+            raise ValueError("invalid host")
+        return v
+
+    @field_validator("username")
+    @classmethod
+    def _user(cls, v: str) -> str:
+        if not USER_RE.match(v):
+            raise ValueError("invalid postgres username")
+        return v
+
+    @field_validator("maintenance_database")
+    @classmethod
+    def _maint(cls, v: str) -> str:
+        return check_database_name(v)
+
+    @field_validator("databases", "exclude_databases")
+    @classmethod
+    def _dbs(cls, v: list[str]) -> list[str]:
+        for n in v:
+            check_database_name(n)
+        if len(set(v)) != len(v):
+            raise ValueError("duplicate database names")
+        return v
+
+    @field_validator("container_password_file")
+    @classmethod
+    def _cpf(cls, v: str | None) -> str | None:
+        return None if v is None else _abs_path(v, "container_password_file")
+
+    @model_validator(mode="after")
+    def _pg(self) -> PostgresLogicalConfig:
+        if set(self.databases) & set(self.exclude_databases):
+            raise ValueError("a database cannot be both approved and excluded")
+        if self.auth == "container_file" and not self.container_password_file:
+            raise ValueError("auth container_file needs container_password_file")
+        return self
+
+
+class ComposeConfigConfig(ApplicationBase):
+    """Deployment configuration of a Docker Compose project: an explicit, reviewed list of files plus sanitised deployment metadata.
+    The project directory is never copied wholesale, and nothing is executed (no `docker compose config`, no `up`)."""
+
+    type: Literal["compose_config"] = "compose_config"
+    project: str
+    infra_resource_key: str | None = None
+    config_files: list[str] = []  # compose files and overrides (absolute paths)
+    env_files: list[str] = []  # explicitly approved environment files (may hold secrets: stored encrypted, download needs acknowledgement)
+    extra_files: list[str] = []  # other approved application configuration files
+    include_metadata: bool = True  # images, tags, digests, mounts, networks, env variable NAMES; never env values
+
+    @field_validator("project")
+    @classmethod
+    def _p(cls, v: str) -> str:
+        if not RES_NAME_RE.match(v):
+            raise ValueError("invalid compose project name")
+        return v
+
+    @field_validator("config_files", "env_files", "extra_files")
+    @classmethod
+    def _files(cls, v: list[str]) -> list[str]:
+        out = [_abs_path(p, "path") for p in v]
+        if any(p.endswith("/") for p in out):
+            raise ValueError("directories are not accepted: list files explicitly")
+        return out
+
+    @model_validator(mode="after")
+    def _chk(self) -> ComposeConfigConfig:
+        if not (self.config_files or self.env_files or self.extra_files or self.include_metadata):
+            raise ValueError("nothing to capture")
+        return self
+
+
+class ServerPolicy(Strict):
+    """Resource-aware scheduling limits for ONE server (all optional: unset means "no limit beyond the global settings")."""
+
+    max_concurrent_backups: int | None = Field(default=None, ge=1, le=64)  # running backup jobs against this server
+    max_concurrent_database_backups: int | None = Field(default=None, ge=1, le=64)  # PostgreSQL logical backups at the same time
+    max_concurrent_transfers: int | None = Field(default=None, ge=1, le=64)
+    max_per_instance: int = Field(default=1, ge=1, le=16)  # simultaneous dumps inside one PostgreSQL instance (default: sequential)
+    min_free_disk_percent: float | None = Field(default=None, ge=0, le=95)  # free space required on the staging filesystem of the server
+    max_transfer_bandwidth_mbps: float | None = Field(default=None, gt=0, le=100000)
+    defer_on_high_load: bool = False
+    load_threshold: float | None = Field(default=None, gt=0, le=1000)  # 1-minute load average per CPU above which a backup is deferred
+    max_deferral_minutes: int = Field(default=120, ge=1, le=7 * 24 * 60)  # after this the backup runs anyway (never starved)
+    window_start: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")  # backups only start inside this window
+    window_end: str | None = Field(default=None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    window_timezone: str | None = None
+    jitter_seconds: int = Field(default=0, ge=0, le=3600)  # random delay added to scheduled starts
+    priority: int = Field(default=0, ge=-10, le=10)  # higher runs first when several jobs wait
+
+    @model_validator(mode="after")
+    def _window(self) -> ServerPolicy:
+        if bool(self.window_start) != bool(self.window_end):
+            raise ValueError("window_start and window_end must be set together")
+        if self.window_timezone:
+            ZoneInfo(self.window_timezone)
+        if self.defer_on_high_load and not self.load_threshold:
+            raise ValueError("defer_on_high_load needs load_threshold")
         return self
 
 
@@ -612,7 +769,7 @@ class SourceConfig(Strict):
     postgresql: PostgresConfig | None = None
     directories: list[DirectoryConfig] = []
     docker: DockerConfig | None = None
-    application: GitLabConfig | None = None  # application-aware provider (mutually exclusive with the sections above)
+    application: Annotated[GitLabConfig | PostgresLogicalConfig | ComposeConfigConfig, Field(discriminator="type")] | None = None  # application-aware provider (mutually exclusive with the sections above)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)

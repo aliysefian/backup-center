@@ -110,12 +110,110 @@ def run_app_discovery(ctx: JobContext) -> str:
 
     ctx.set_state("PREFLIGHT")
     ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
+    if ctx.cfg.application is not None and ctx.cfg.application.type == "postgresql_logical":
+        return _pg_discovery(ctx, ssh)
     found = get_provider("gitlab").discover(ssh)
     for d in found:
         ctx.log("INFO", f"found {d['container']} ({d['edition']} {d['version'] or 'version unknown'}, {d['deployment_type']}, {d['state']})")
     if not found:
         ctx.log("WARNING", "no GitLab container found on this host: configure the installation manually")
     ctx.put(result={"provider": "gitlab", "host": ctx.cfg.ssh.host, "installations": found})
+    return "COMPLETED"
+
+
+def _pg_discovery(ctx: JobContext, ssh: SSHClient) -> str:
+    """Database inventory of the PostgreSQL instance this source points at (read-only catalog queries over the configured account)."""
+    from ..models import Job as JobRow
+    from ..monitoring import notify
+    from ..providers.application.registry import get_provider
+    from ..services import infrastructure as infra
+
+    found = get_provider("postgresql_logical").discover(ssh, {"cfg": ctx.cfg})
+    inst, dbs = found[0]["instance"], found[0]["databases"]
+    ctx.log("INFO", f"PostgreSQL {inst['server_version'].split(',')[0]}: {len(dbs)} accessible databases; account is {'a superuser' if inst['superuser'] else 'not a superuser'}")
+    recorded: dict | None = None
+    with session_scope() as s:
+        job = s.get(JobRow, ctx.job_id)
+        srv = infra.find_server(s, job.server_key if job else None)
+        if srv is not None:
+            recorded = infra.record_pg_discovery(s, srv.id, infra.instance_key_for(ctx.cfg.application), inst, dbs)
+            srv_name = srv.name
+    if recorded and recorded["new_unprotected"]:
+        notify.notify("infra_new_unprotected_database", f"New unprotected PostgreSQL database(s) on {srv_name}", ", ".join(recorded["new_unprotected"][:20]), source_id=ctx.cfg.id,
+                      dedup_key=f"infra_new_unprotected_database:{ctx.cfg.id}:{','.join(sorted(recorded['new_unprotected']))}")  # fmt: skip
+    ctx.put(result={"provider": "postgresql_logical", "host": ctx.cfg.ssh.host, "instance": inst, "databases": dbs, "scope": found[0]["scope"], "inventory": recorded})
+    return "COMPLETED"
+
+
+def _pg_restore_verification(ctx: JobContext) -> str:
+    """Level 4: restore each database dump into the isolated `restore-db` service (no route out, temporary database, always dropped) with
+    `pg_restore --exit-on-error`. Verifies the databases only: roles, ownership and permissions (global objects) are NOT restored here, and the
+    result is never reported as an instance restore."""
+    from ..core.config import DatabaseConfig
+    from ..models import Job as JobRow
+    from ..monitoring import notify
+    from ..providers.application.postgresql import sql as pgsql
+    from ..recovery.restore_test import RestoreTestFailed, restore_db_ready
+
+    app = ctx.cfg.application
+    assert app is not None and app.type == "postgresql_logical"
+    with session_scope() as s:
+        job = s.get(JobRow, ctx.job_id)
+        assert job
+        params = dict(job.params)
+    snap = _snapshot(Job(params=params))
+    manifest, sig_ok = snapsvc.load_manifest(ctx.settings, snap)
+    if not sig_ok:
+        raise IntegrityFailure("manifest signature invalid", "manifest_tampered")
+    ok, detail = restore_db_ready(ctx.settings)
+    if not ok:
+        raise PermanentFailure(f"the isolated restore database is not reachable ({detail}); restore verification was NOT performed", "restore_db_unreachable")
+    wanted = set(params.get("databases") or [])
+    dbs = [d for d in manifest.get("databases", []) if d.get("state") == "backed_up" and (not wanted or d["name"] in wanted)]
+    if not dbs:
+        raise PermanentFailure("no database artifact matches the request", "empty_selection")
+    results: list[dict] = []
+    failures: list[str] = []
+    with snapsvc.materialize(ctx.settings, snap, ["postgresql"], ctx.should_cancel) as base:
+        for i, d in enumerate(dbs, 1):
+            ctx.check_cancel()
+            dump = base / "postgresql" / d["artifact"]
+            if sha256_file(dump) != d["sha256"]:
+                failures.append(f"{d['name']}: checksum mismatch")
+                results.append({"database": d["name"], "status": "failed", "error": "checksum mismatch"})
+                continue
+            try:
+                meta = list_archive(dump)
+                dbcfg = DatabaseConfig(name=f"db{i:03d}", required_extensions=[e for e in app.expected_extensions.get(d["name"], [])])
+                res = run_restore_test(ctx.settings, ctx.job_id, dbcfg, dump, meta, {}, should_cancel=ctx.should_cancel, log=ctx.log)
+                res["database"] = d["name"]
+                results.append(res)
+            except RestoreTestFailed as e:
+                results.append({**e.result, "database": d["name"]})
+                failures.append(f"{d['name']}: {e}")
+            except Exception as e:  # noqa: BLE001
+                results.append({"database": d["name"], "status": "failed", "error": str(e)[:300]})
+                failures.append(f"{d['name']}: {e}")
+    all_dbs = [d for d in manifest.get("databases", []) if d.get("state") == "backed_up"]
+    complete = not failures and len(dbs) == len(all_dbs)
+    status = "failed" if failures else "passed"
+    duration = round(sum(float(r.get("restore_duration_s") or 0) for r in results), 1)
+    report = {"results": results, "scope": "databases", "restored_databases": [r["database"] for r in results if r.get("status") == "passed"], "global_objects_restored": False, "duration_s": duration,
+              "note": "Databases were restored into an isolated PostgreSQL. Roles, ownership and permissions (global objects) were not part of this verification.", "complete": complete}  # fmt: skip
+    with session_scope() as s:
+        s.add(Verification(snapshot_id=snap.id, source_id=snap.source_id, job_id=ctx.job_id, kind="app_restore_test", status=status, finished_at=utcnow(), details=report))
+        sn = s.get(Snapshot, snap.id)
+        if sn:
+            if failures:
+                sn.verification_class = "VERIFICATION_FAILED"
+            elif complete:
+                sn.verification_class = "RESTORE_VERIFIED"
+            sn.verification = {**sn.verification, "restore_test_status": status if (failures or complete) else "partial", "last_restore_test_at": utcnow().isoformat(), "last_restore_test_status": status, "restore_scope": "databases", "restored_databases": report["restored_databases"]}  # fmt: skip
+    ctx.put(result=report, restore_status=status)
+    if failures:
+        notify.notify("app_restore_verification_failed", f"Restore verification failed: {ctx.cfg.name}", "; ".join(failures)[:600], source_id=snap.source_id, dedup_key=f"app_restore_verification_failed:{snap.id}")
+        raise IntegrityFailure("restore verification failed: " + " | ".join(failures), "restore_failed")
+    _ = pgsql
     return "COMPLETED"
 
 
@@ -126,8 +224,12 @@ def run_app_restore_test(ctx: JobContext) -> str:
     from ..providers.application.gitlab.remote import backup_name
 
     ctx.set_state("RESTORE_TEST")
+    from ..core.config import GitLabConfig
+
     app = ctx.cfg.application
-    if app is None or app.restore_verification is None:
+    if app is not None and app.type == "postgresql_logical":
+        return _pg_restore_verification(ctx)
+    if not isinstance(app, GitLabConfig) or app.restore_verification is None:
         raise PermanentFailure("restore verification is not configured for this source", "not_configured")
     rv = app.restore_verification
     with session_scope() as s:
@@ -179,7 +281,7 @@ def run_app_restore_test(ctx: JobContext) -> str:
 
 def run_restore_test_job(ctx: JobContext) -> str:
     if ctx.cfg.application is not None:
-        raise PermanentFailure("use the application restore verification for GitLab sources (POST /snapshots/{id}/application-restore-test)", "use_application_restore_test")
+        raise PermanentFailure("use the application restore verification for application sources (POST /snapshots/{id}/application-restore-test)", "use_application_restore_test")
     ctx.set_state("RESTORE_TEST")
     with session_scope() as s:
         job = s.get(Job, ctx.job_id)
@@ -406,7 +508,7 @@ def run_source_preview(ctx: JobContext) -> str:
 
 
 def _application_preview(ctx: JobContext) -> str:
-    """Read-only preview of an application source: provider preflight plus what discovery sees (version, backup path, dependencies)."""
+    """Read-only preview of an application source: provider preflight plus what discovery sees (version, backup path, dependencies / databases)."""
     from ..providers.application.registry import get_provider
 
     cfg = ctx.cfg
@@ -417,11 +519,20 @@ def _application_preview(ctx: JobContext) -> str:
     for c in checks:
         if not c.ok:
             issues.append({"severity": c.severity, "code": "preflight", "message": f"{c.name}: {c.detail}"[:400]})
-    found = [d for d in provider.discover(ssh) if d["container"] == (cfg.application.container or d["container"])]  # type: ignore[union-attr]
-    for d in found:
-        for dep in d["external_dependencies"]:
-            if dep["coverage"] != "native":
-                issues.append({"severity": "warning", "code": f"dependency_{dep['coverage']}", "message": f"{dep['name']}: {dep['note']}"[:400]})
+    if cfg.application.type == "postgresql_logical":  # type: ignore[union-attr]
+        found = provider.discover(ssh, {"cfg": cfg}) if all(c.ok or c.severity == "warning" for c in checks) else []
+        for f in found:
+            for d in f["databases"]:
+                if d["in_scope"] and d["backup_ready"] is False:
+                    issues.append({"severity": "error", "code": "database_not_backup_ready", "message": f"{d['name']}: {'; '.join(d['problems'])}"[:400]})
+            if f["scope"]["new_unprotected"]:
+                issues.append({"severity": "warning", "code": "unprotected_databases", "message": "not backed up: " + ", ".join(f["scope"]["new_unprotected"][:10])})
+    else:
+        found = [d for d in provider.discover(ssh) if d["container"] == (getattr(cfg.application, "container", None) or d["container"])]
+        for d in found:
+            for dep in d["external_dependencies"]:
+                if dep["coverage"] != "native":
+                    issues.append({"severity": "warning", "code": f"dependency_{dep['coverage']}", "message": f"{dep['name']}: {dep['note']}"[:400]})
     ok = not any(i["severity"] == "error" for i in issues)
     ctx.put(result={"ok": ok, "revision": ctx.revision, "directories": [], "databases": [], "issues": issues, "application": found, "checks": [c.as_dict() for c in checks]})
     for i in issues:
@@ -454,3 +565,63 @@ KINDS = {
     "app_discovery": run_app_discovery,
     "app_restore_test": run_app_restore_test,
 }
+
+
+def run_infra_discovery(ctx: JobContext) -> str:
+    """Read-only Docker / Compose / PostgreSQL-candidate discovery for a registered server (nothing on the host is modified)."""
+    from ..models import InfraDiscoveryRun, InfraServer
+    from ..monitoring import notify
+    from ..providers.infrastructure import docker as dk
+    from ..services import infrastructure as infra
+
+    ctx.set_state("PREFLIGHT")
+    with session_scope() as s:
+        job = s.get(Job, ctx.job_id)
+        assert job
+        server_id = str(job.params.get("server_id") or "")
+        server = s.get(InfraServer, server_id)
+        if server is None:
+            raise PermanentFailure("unknown server", "unknown_server")
+        run = InfraDiscoveryRun(server_id=server_id, job_id=ctx.job_id, kind="docker")
+        s.add(run)
+        s.flush()
+        run_id, server_name = run.id, server.name
+    ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
+    try:
+        inv = dk.collect(ssh)
+        ctx.log("INFO", f"Docker {inv.docker.get('server_version')} on {server_name}: {len(inv.containers)} containers, {len(inv.volumes)} volumes, {len(inv.compose_projects)} compose projects")
+        for w in inv.warnings:
+            ctx.warn(w)
+        probes = {c.name: dk.probe_postgres(ssh, c.name) for c in inv.containers if c.pg_signals and c.state == "running"}
+        desired = infra.build_desired(inv, probes)
+        with session_scope() as s:
+            diff = infra.apply_inventory(s, server_id, desired)
+            srv = s.get(InfraServer, server_id)
+            assert srv
+            srv.last_discovery_at, srv.last_discovery_status = utcnow(), "completed"
+            srv.discovery = {**(srv.discovery or {}), "docker": inv.docker}
+            r = s.get(InfraDiscoveryRun, run_id)
+            assert r
+            r.status, r.finished_at, r.summary = "completed", utcnow(), {"diff": diff, "docker": inv.docker, "warnings": inv.warnings}
+    except Exception as e:
+        with session_scope() as s:
+            r = s.get(InfraDiscoveryRun, run_id)
+            srv = s.get(InfraServer, server_id)
+            if r:
+                r.status, r.finished_at, r.error = "failed", utcnow(), str(e)[:1500]
+            if srv:
+                srv.last_discovery_status = "failed"
+        notify.notify("infra_discovery_failed", f"Infrastructure discovery failed: {server_name}", str(e)[:600], source_id=ctx.cfg.id, dedup_key=f"infra_discovery_failed:{server_id}")
+        raise
+    notify.resolve(f"infra_discovery_failed:{server_id}")
+    added_pg = [a for a in diff["added"] if a["kind"] == infra.KIND_PG]
+    if added_pg:
+        notify.notify("infra_new_postgres", f"New PostgreSQL instance discovered on {server_name}", ", ".join(a["name"] for a in added_pg), source_id=ctx.cfg.id, dedup_key=f"infra_new_postgres:{server_id}:{','.join(sorted(a['key'] for a in added_pg))}")
+    changed = [*diff["image_changed"], *diff["mounts_changed"]]
+    if changed:
+        notify.notify("infra_compose_changed", f"Container configuration changed on {server_name}", "; ".join(f"{c['name']}" for c in changed)[:600], source_id=ctx.cfg.id, dedup_key=f"infra_compose_changed:{server_id}:{','.join(sorted(c['key'] for c in changed))}")
+    ctx.put(result={"diff": diff["counts"], "docker": inv.docker})
+    return "COMPLETED"
+
+
+KINDS["infra_discovery"] = run_infra_discovery

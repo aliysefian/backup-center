@@ -14,6 +14,7 @@ from ...models import Job, Snapshot, Source
 from ...providers.ssh.client import scan_host_key
 from ...schemas.api import JobOut, SourceIn, SourceOut
 from ...security import auth
+from ...services import coverage as coveragesvc
 from ...services import jobs as jobsvc
 from ...services import setup_check as setupsvc
 from ...services import sources as srcsvc
@@ -38,6 +39,7 @@ def _build(body: SourceIn, existing: Source | None, forced_id: str | None) -> So
         raw["id"] = forced_id
     ssh = raw.setdefault("ssh", {})
     pg = raw.get("postgresql")
+    app_pg = raw.get("application") if isinstance(raw.get("application"), dict) and raw["application"].get("type") == "postgresql_logical" else None
     if existing:
         # secret file locations are never client-controlled: keep what is stored (or what an upload replaces below)
         old = existing.config
@@ -45,12 +47,14 @@ def _build(body: SourceIn, existing: Source | None, forced_id: str | None) -> So
         ssh["known_hosts_path"] = old["ssh"]["known_hosts_path"]
         if pg is not None:
             pg["password_file"] = (old.get("postgresql") or {}).get("password_file")
+        if app_pg is not None:
+            app_pg["password_file"] = (old.get("application") or {}).get("password_file")
         raw.setdefault("consistency", old.get("consistency", {}))
         # hook commands run on production: only a stored value (or an administrator re-submitting) is accepted
     else:
         st = get_settings()
         allowed = (st.secrets_dir / "sources", st.data_dir / "secrets")
-        for container, key in ((ssh, "private_key_path"), (ssh, "known_hosts_path"), (pg or {}, "password_file")):
+        for container, key in ((ssh, "private_key_path"), (ssh, "known_hosts_path"), (pg or {}, "password_file"), (app_pg or {}, "password_file")):
             val = container.get(key)
             if val and not any(Path(val).resolve().is_relative_to(a.resolve()) for a in allowed):
                 raise HTTPException(422, f"{key} must live under {allowed[0]} or be uploaded through the API")
@@ -58,7 +62,7 @@ def _build(body: SourceIn, existing: Source | None, forced_id: str | None) -> So
     ssh.setdefault("known_hosts_path", "/nonexistent")
     sid = raw.get("id", "")
     try:
-        if sid and (body.private_key or body.known_hosts or body.postgres_password is not None):
+        if sid and (body.private_key or body.known_hosts or body.postgres_password is not None):  # the password applies to `postgresql` and to postgresql_logical sources
             raw = srcsvc.store_secrets(get_settings(), sid, raw, private_key=body.private_key, known_hosts=body.known_hosts, pg_password=body.postgres_password)
         return SourceConfig.model_validate(raw)
     except srcsvc.SecretError as e:
@@ -73,10 +77,12 @@ def list_sources(s: DB, p: auth.Viewer) -> list[SourceOut]:
 
 
 @router.post("/sources", response_model=SourceOut, status_code=201)
-def create_source(body: SourceIn, request: Request, s: DB, p: auth.Admin) -> SourceOut:
+def create_source(body: SourceIn, request: Request, s: DB, p: auth.Admin, allow_duplicate: bool = False) -> SourceOut:
     cfg = _build(body, None, None)
     if s.get(Source, cfg.id):
         raise HTTPException(409, "source id already exists")
+    if not allow_duplicate and (dups := coveragesvc.find_duplicates(s, cfg)):
+        raise HTTPException(409, f"another PostgreSQL logical source already backs up the same database(s) of this instance: {dups[0]['name']} ({', '.join(dups[0]['databases']) or 'auto-include'}); remove them from one source or repeat with allow_duplicate=true")
     src, _ = srcsvc.upsert_source(s, cfg, p.name)
     auth.audit(s, p.name, "source.create", cfg.id, {"revision": 1}, auth.client_ip(request))
     s.flush()
@@ -108,6 +114,10 @@ def delete_source(source_id: str, request: Request, s: DB, p: auth.Admin) -> Non
     src = s.get(Source, source_id)
     if not src:
         raise HTTPException(404, "source not found")
+    from ...models import BackupGroupComponent
+
+    if s.scalar(select(BackupGroupComponent.id).where(BackupGroupComponent.source_id == source_id)):
+        raise HTTPException(409, "the source is a component of a backup group; remove it from the group first")
     if not srcsvc.can_delete(s, source_id):
         raise HTTPException(409, "source has jobs or snapshots; disable it instead (history and backups are kept)")
     s.delete(src)
