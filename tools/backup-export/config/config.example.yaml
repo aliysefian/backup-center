@@ -1,0 +1,70 @@
+# /etc/backup-export/config.yaml  (root:root 0600). Reviewed and edited ONLY by a production administrator.
+# Backup Center never writes this file. Run `backup-export validate-config` after every change.
+version: 1
+
+server_id: production-01
+
+export:
+  directory: /var/lib/backup-export/sftp-root/exports        # what the read-only SFTP account can see
+  staging_directory: /var/lib/backup-export/private-staging  # never reachable through SFTP; same filesystem as the export directory
+  state_directory: /var/lib/backup-export/state
+  credentials_directory: /etc/backup-export/credentials      # root-only; one file per credential_ref (mode 0600)
+
+postgresql:
+  instances:
+    - id: sport-db                 # stable id: it names the export directory and the source in Backup Center
+      enabled: true
+      deployment: docker-compose   # or: docker (then set `container:`)
+      project: sport-production
+      service: postgres
+      working_directory: /opt/sport
+      username: backup_user        # a dedicated role; NOT a superuser (pg_read_all_data is enough)
+      databases: [sport]           # explicit; new databases are never included automatically
+      globals_backup: true         # pg_dumpall --globals-only, without role password hashes
+      credential_ref: sport-backup # file /etc/backup-export/credentials/sport-backup (omit for trust/peer authentication)
+      schedule:
+        on_calendar: "*-*-* 00/6:00:00"   # systemd OnCalendar
+        jitter_seconds: 300
+        expected_interval_hours: 6
+    - id: task-db
+      enabled: true
+      deployment: docker-compose
+      project: task-manager
+      service: postgres
+      username: backup_user
+      databases: [tasks]
+      globals_backup: true
+      credential_ref: tasks-backup
+
+gitlab:
+  instances:
+    - id: gitlab-production
+      enabled: false               # review before enabling
+      deployment: docker-compose
+      project: gitlab
+      service: gitlab
+      config_files: [/etc/gitlab/gitlab.rb]   # paths INSIDE the container
+      include_secrets: false       # true adds gitlab-secrets.json and marks the artifact sensitive
+
+files:
+  sources:
+    - id: sport-media
+      path: /opt/sport/media
+      schedule: {on_calendar: "*-*-* 03:30:00"}
+    - id: sport-compose
+      path: /opt/sport/compose.yml
+
+retention:                         # LOCAL retention of published exports; independent of Backup Center
+  minimum_age_hours: 72            # an export younger than this is never deleted
+  keep_last_successful: 3          # the newest N exports of each source are never deleted
+  # max_export_bytes: 107374182400 # if protected exports exceed this, generation is deferred (nothing protected is deleted)
+
+limits:
+  max_concurrent_backups: 1
+  min_free_disk_percent: 20
+  max_staging_bytes: 107374182400
+  max_execution_minutes: 180
+
+encryption:                        # optional: encrypt before publication (requires the `age` binary)
+  enabled: false
+  age_recipients: []               # public keys only (age1...). Keep the private key OFF the backup server.

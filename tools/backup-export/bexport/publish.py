@@ -1,0 +1,70 @@
+"""Private staging and atomic publication.
+
+Generation happens in `staging/<export_id>/` (0700, never inside the export tree). Publication is one `rename(2)` of the finished directory into
+`exports/<provider>/<source>/<export_id>`: a reader sees the whole export or nothing. Staging and exports must be on the same filesystem; this is
+checked, and publication fails closed if it is not.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+from . import manifest as mf
+from .util import ExportError, atomic_write, write_json
+
+
+def check_same_filesystem(a: Path, b: Path) -> None:
+    if a.stat().st_dev != b.stat().st_dev:
+        raise ExportError("publish_cross_device", f"{a} and {b} are on different filesystems: atomic publication is impossible")
+
+
+def new_staging(staging_root: Path, export_id: str) -> Path:
+    staging_root.mkdir(parents=True, exist_ok=True)
+    os.chmod(staging_root, 0o700)
+    d = staging_root / export_id
+    d.mkdir(mode=0o700)
+    return d
+
+
+def _fsync_dir(p: Path) -> None:
+    fd = os.open(p, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(staging: Path, export_root: Path, provider: str, source_id: str, export_id: str, manifest: dict[str, Any]) -> Path:
+    """Write manifest + checksums, normalise permissions, fsync, then rename into place. Never overwrites an existing export."""
+    parent = export_root / provider / source_id
+    parent.mkdir(parents=True, exist_ok=True)
+    for d in (export_root / provider, parent):
+        os.chmod(d, 0o755)
+    dest = parent / export_id
+    if dest.exists():
+        raise ExportError("publish_exists", f"export {export_id} already exists: refusing to overwrite")
+    check_same_filesystem(staging, parent)
+    names = {a["name"] for a in manifest["artifacts"]}
+    present = {p.name for p in staging.iterdir()}
+    if missing := names - present:
+        raise ExportError("artifact_missing", f"required artifacts missing from staging: {sorted(missing)}")
+    for extra in present - names:
+        (staging / extra).unlink() if (staging / extra).is_file() else shutil.rmtree(staging / extra)  # nothing unlisted is ever published
+    write_json(staging / "manifest.json", manifest, 0o644)
+    atomic_write(staging / "checksums.sha256", mf.checksums_text(manifest), 0o644)
+    for p in staging.iterdir():
+        p.chmod(0o644)
+        with open(p, "rb") as f:
+            os.fsync(f.fileno())
+    staging.chmod(0o755)
+    _fsync_dir(staging)
+    os.rename(staging, dest)  # the atomic step
+    _fsync_dir(parent)
+    return dest
+
+
+def discard(staging: Path) -> None:
+    shutil.rmtree(staging, ignore_errors=True)
