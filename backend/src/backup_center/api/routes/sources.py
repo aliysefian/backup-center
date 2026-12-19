@@ -120,7 +120,7 @@ def delete_source(source_id: str, request: Request, s: DB, p: auth.Admin) -> Non
         raise HTTPException(409, "the source is a component of a backup group; remove it from the group first")
     if not srcsvc.can_delete(s, source_id):
         raise HTTPException(409, "source has jobs or snapshots; disable it instead (history and backups are kept)")
-    s.delete(src)
+    srcsvc.delete_source_row(s, source_id)
     auth.audit(s, p.name, "source.delete", source_id, ip=auth.client_ip(request))
 
 

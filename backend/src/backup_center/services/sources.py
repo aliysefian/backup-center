@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..core.config import Settings, SourceConfig, load_config_file
@@ -111,6 +111,14 @@ def import_yaml(s: Session, path: Path, actor: str | None, *, overwrite: bool) -
         upsert_source(s, c, actor)
         out.append(c.id)
     return out
+
+
+def delete_source_row(s: Session, source_id: str) -> None:
+    """Removes a source and its configuration history. The revision rows have no foreign key: leaving them behind made a re-created source with the same id collide on (source, revision)."""
+    s.execute(delete(SourceRevision).where(SourceRevision.source_id == source_id))
+    src = s.get(Source, source_id)
+    if src is not None:
+        s.delete(src)
 
 
 def can_delete(s: Session, source_id: str) -> bool:

@@ -265,3 +265,105 @@ def test_unsafe_local_paths_are_refused_before_a_batch_command_is_built(tmp_path
         with pytest.raises(ValueError):
             m.check_local(Path(bad))
     assert m.check_local(tmp_path / "ok")
+
+
+def test_registering_over_an_existing_id_explains_the_clash_and_offers_a_free_one(client, srv):
+    h = srv["adm"]
+    r = client.post(f"{API}/servers", json={"id": "prod1", "name": "again", "host": "h.example.com"}, headers=h)
+    assert r.status_code == 409
+    m = r.json()["error"]["message"]
+    assert "'prod1'" in m and "prod1-ro" in m and "retire/delete" in m
+    # the same id used by the OLD way (an Infrastructure server) clashes too
+    from backup_center.services import infrastructure as infra
+
+    with session_scope() as s:
+        s.add(Source(id="old-src", name="old", enabled=True, config=SourceConfig.model_validate({"id": "old-src", "name": "old", "ssh": {"host": "h2.example.com", "username": "u", "private_key_path": "/k", "known_hosts_path": "/kh"}, "directories": [{"name": "d", "remote_path": "/srv/d"}]}).model_dump(mode="json"), revision=1))
+        infra.ensure_server(s, "legacy", "Legacy", "old-src")
+    r2 = client.post(f"{API}/servers", json={"id": "legacy", "name": "x", "host": "h2.example.com"}, headers=h)
+    assert r2.status_code == 409 and "Infrastructure server" in r2.json()["error"]["message"]
+    assert client.post(f"{API}/servers", json={"id": "legacy-ro", "name": "x", "host": "h2.example.com"}, headers=h).status_code == 201
+
+
+def _legacy(host="prod1.example.com", sid="legacy-db"):
+    cfg = SourceConfig.model_validate({"id": sid, "name": sid, "ssh": {"host": host, "username": "root", "private_key_path": "/k", "known_hosts_path": "/kh"}, "directories": [{"name": "d", "remote_path": "/srv/d"}], "schedule": {"enabled": True, "times": ["02:00"]}})
+    with session_scope() as s:
+        upsert_source(s, cfg, "t")
+
+
+def test_the_old_way_can_be_disabled_and_re_enabled_without_losing_anything(client, srv):
+    h = srv["adm"]
+    _legacy()
+    _legacy("other.example.com", "elsewhere")
+    r = client.post(f"{API}/servers/prod1/legacy/legacy-db/disable", json={}, headers=h)
+    assert r.status_code == 200 and r.json()["enabled"] is False and "revoke" in r.json()["note"]
+    with session_scope() as s:
+        assert s.get(Source, "legacy-db").enabled is False
+    m = client.get(f"{API}/servers/prod1/migration", headers=h).json()
+    assert {x["key"]: x["done"] for x in m["steps"]}["legacy_schedules_disabled"] is True
+    assert client.post(f"{API}/servers/prod1/legacy/elsewhere/disable", json={}, headers=h).status_code == 409  # another host: not this server's legacy source
+    assert client.post(f"{API}/servers/prod1/legacy/nope/disable", json={}, headers=h).status_code == 404
+    assert client.post(f"{API}/servers/prod1/legacy/legacy-db/disable", json={"disabled": False}, headers=h).json()["enabled"] is True
+    with session_scope() as s:  # a running job of the old source blocks disabling it
+        s.add(Job(id="runjob", source_id="legacy-db", kind="backup", trigger="manual", state="FILE_TRANSFER"))
+    busy = client.post(f"{API}/servers/prod1/legacy/legacy-db/disable", json={}, headers=h)
+    assert busy.status_code == 409 and "running" in busy.json()["error"]["message"]
+    assert client.post(f"{API}/servers/prod1/legacy/legacy-db/disable", json={}, headers=login(client, "op")).status_code == 403
+
+
+def test_delete_removes_an_unused_registration_including_its_stored_key(client, srv):
+    h = srv["adm"]
+    publish_status([{"id": "media", "provider": "files"}])
+    client.post(f"{API}/servers/prod1/sources", json={"export_source_ids": ["media"]}, headers=h)
+    client.post(f"{API}/servers/prod1/test", headers=h)  # leaves a (finished) job behind: it must not block deletion
+    with session_scope() as s:
+        for j in s.scalars(select(Job)).all():
+            j.state = "COMPLETED"
+        key_dir = Path(SourceConfig.from_stored(s.get(Source, "prod1-export").config).ssh.private_key_path).parent
+    assert key_dir.exists()
+    r = client.delete(f"{API}/servers/prod1", headers=h)
+    assert r.status_code == 200 and set(r.json()["sources"]) == {"prod1-export", "prod1-media"} and "authorized_keys" in r.json()["note"]
+    with session_scope() as s:
+        assert s.get(Source, "prod1-export") is None and s.get(Source, "prod1-media") is None and s.get(InfraServer, "prod1") is None
+        assert not s.scalars(select(Job)).all() and not s.scalars(select(ExportStatus)).all()
+    assert not key_dir.exists()
+    assert client.post(f"{API}/servers", json={"id": "prod1", "name": "again", "host": "prod1.example.com"}, headers=h).status_code == 201  # the id is free again
+
+
+def test_delete_is_refused_while_a_job_runs_or_backups_exist_and_retire_keeps_everything(client, srv):
+    from datetime import UTC, datetime
+
+    from backup_center.models import BackupGroup, BackupGroupComponent, Snapshot
+
+    h = srv["adm"]
+    publish_status([{"id": "media", "provider": "files"}])
+    client.post(f"{API}/servers/prod1/sources", json={"export_source_ids": ["media"]}, headers=h)
+    r = client.post(f"{API}/sources/prod1-media/import", headers=h)  # a queued import = an active job
+    assert r.status_code == 202
+    busy = client.delete(f"{API}/servers/prod1", headers=h)
+    assert busy.status_code == 409 and "job is running" in busy.json()["error"]["message"]
+    assert client.post(f"{API}/servers/prod1/retire", headers=h).status_code == 409
+    with session_scope() as s:
+        for j in s.scalars(select(Job)).all():
+            j.state = "COMPLETED"
+        s.add(Snapshot(source_id="prod1-media", job_id="j1", created_at=datetime.now(UTC), storage_mode="filesystem", verified_path="x", logical_size=1))
+    kept = client.delete(f"{API}/servers/prod1", headers=h)
+    assert kept.status_code == 409 and "Retire" in kept.json()["error"]["message"] and "kept" in kept.json()["error"]["message"]
+    ret = client.post(f"{API}/servers/prod1/retire", headers=h)
+    assert ret.status_code == 200 and set(ret.json()["disabled_sources"]) == {"prod1-export", "prod1-media"}
+    with session_scope() as s:
+        assert s.get(Source, "prod1-media").enabled is False and s.get(Source, "prod1-export").enabled is False
+        assert s.scalars(select(Snapshot).where(Snapshot.source_id == "prod1-media")).all()  # the recovery point is still there
+        s.add(BackupGroup(id="g", name="g"))
+        s.flush()
+    assert client.delete(f"{API}/servers/prod1", headers=login(client, "op")).status_code == 403
+    assert BackupGroupComponent is not None
+
+
+def test_deleting_a_plain_source_lets_the_same_id_be_created_again(client):
+    """The configuration history of a deleted source used to stay behind and collide with the new source of the same id."""
+    h = login(client, "admin")
+    _legacy(sid="reuse-me")
+    assert client.delete("/api/v1/sources/reuse-me", headers=h).status_code == 204
+    _legacy(sid="reuse-me")  # would raise IntegrityError before
+    with session_scope() as s:
+        assert s.get(Source, "reuse-me") is not None
