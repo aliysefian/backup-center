@@ -297,6 +297,7 @@ The server page tracks these steps and says who vouches for each: *computed by B
 | `sshd -t` rejects the install | Another config (Match block, missing Include) | The installer restored the previous state and did not reload; read its message |
 | Wizard: "SFTP unreachable" | Network, firewall, `from=` pin | Says nothing about production; check the address pin and the port |
 | "Host key mismatch" | Server reinstalled or an impersonation | Verify on the server before approving the new fingerprint |
+| "the server rejected the export key" (the host key matched) | Wrong key in `/etc/ssh/authorized_keys/backup-export`, a `from=` address that is not the one the server sees (Docker/NAT), the account excluded by `AllowUsers`, sshd not reloaded | On the server: `ssh-keygen -lf /etc/ssh/authorized_keys/backup-export` must show the fingerprint of the Backup Center page; `sudo sshd -T -C user=backup-export,host=x,addr=<BC address> \| grep -Ei 'authorizedkeysfile\|allowusers\|forcecommand'`; `sudo journalctl -u ssh -n 40` names the reason. Test by temporarily removing the `from="…",` part |
 | Discovery sees no exports | No timer enabled / nothing run yet | `backup-export run --source ...`, `backup-export list`, `systemctl list-timers 'backup-export-*'` |
 | Export `rejected` | Invalid manifest | Read the error code on the export row; fix the producer; the next export is a new id |
 | Export `failed: export_changed` | A published file was modified on the server | Investigate the server; exports are immutable by design |

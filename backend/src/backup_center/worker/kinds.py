@@ -91,7 +91,7 @@ def _export_connection_test(ctx: JobContext) -> str:
             add("sftp authentication and host key", False, "the SSH host key does not match the approved one: SECURITY EVENT, not retried")
         except AuthRejected as e:
             err = e
-            add("sftp authentication and host key", False, "the server rejected the export key")
+            add("sftp authentication and host key", False, "the server rejected the export key. The host key is fine (it matched); the key was not accepted for the account. On the server check: the key in /etc/ssh/authorized_keys/backup-export is this server's public key (compare fingerprints), the from= address is the address the server SEES for Backup Center (not a Docker-internal one), the account is not excluded by AllowUsers/DenyUsers, and sshd was reloaded. The server's auth log says which (journalctl -u ssh)")
         except Exception as e:  # noqa: BLE001
             err = e
             add("sftp authentication and host key", False, f"{type(e).__name__}: {str(e)[:200]}")
