@@ -306,3 +306,28 @@ def test_systemd_units_are_generated_from_the_configuration_and_hardened(tmp_pat
     s = units["backup-export-sport-db.service"]
     assert "NoNewPrivileges=yes" in s and "TimeoutStartSec=" in s and "ExecStart=/usr/local/sbin/backup-export run --source sport-db" in s
     assert not any("ExecStart" in v and "nc " in v for v in units.values())  # nothing listens on a network
+
+
+# ------------------------------------------------------------------------------------------------ pg_restore --list
+LISTING = """;
+; Archive created at 2026-12-19 11:48:05 UTC
+;     dbname: {db}
+;     TOC Entries: {n}
+;     Compression: gzip
+;
+; Selected TOC Entries:
+;
+{rows}"""
+
+
+def test_listing_check_accepts_empty_databases_and_rejects_wrong_or_missing_headers():
+    from bexport.providers.postgresql import check_listing
+
+    assert check_listing(LISTING.format(db="empty", n=4, rows=""), "empty") == 0  # a real, empty database is valid
+    assert check_listing(LISTING.format(db="app", n=9, rows="215; 1259 16385 TABLE public t sport\n"), "app") == 1
+    with pytest.raises(ExportError, match="different database"):
+        check_listing(LISTING.format(db="other", n=4, rows=""), "app")
+    with pytest.raises(ExportError, match="header"):
+        check_listing("garbage", "app")
+    with pytest.raises(ExportError, match="header"):
+        check_listing(LISTING.format(db="app", n=0, rows=""), "app")

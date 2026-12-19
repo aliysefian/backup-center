@@ -69,6 +69,18 @@ def _psql(ctx: Ctx, ct: str, p: PgInstance, dbname: str, sql: str, env: dict[str
     return out.decode().strip()
 
 
+def check_listing(text: str, db: str) -> int:
+    """Validates `pg_restore --list` output: a real archive header, the right database, and at least the header's own TOC. An EMPTY database is valid
+    (no selected entries). Returns the number of listed objects."""
+    hdr = re.search(r"^;\s+TOC Entries:\s*(\d+)", text, re.MULTILINE)
+    name = re.search(r"^;\s+dbname:\s*(.*)$", text, re.MULTILINE | re.IGNORECASE)
+    if not hdr or int(hdr.group(1)) < 1:
+        raise ExportError("archive_invalid", "pg_restore --list did not show an archive header")
+    if name and name.group(1).strip() != db:
+        raise ExportError("archive_invalid", "the archive belongs to a different database than the one configured")
+    return sum(1 for ln in text.splitlines() if ln and not ln.startswith(";"))
+
+
 def artifact_name(db: str, index: int) -> str:
     """The database's own name when it is a safe file name; otherwise a neutral name (the manifest maps it back). Never derived from unsafe input."""
     return f"{db}.dump" if SAFE_NAME.match(db) and not db.startswith(".") else f"db{index:03d}.dump"
@@ -101,13 +113,14 @@ def generate_instance(ctx: Ctx, p: PgInstance) -> Result:
             raise classify(err)
         # structural check with the container's own pg_restore: the archive must list, name its database, and contain entries
         rc, listing, err = docker.exec_run(ct, ["pg_restore", "--list"], stdin_path=part, timeout=600, deadline=ctx.deadline)
-        text = listing.decode(errors="replace")
-        entries = [ln for ln in text.splitlines() if ln and not ln.startswith(";")]
-        m = re.search(r"^; dbname: (.*)$", text, re.MULTILINE | re.IGNORECASE)
-        if rc != 0 or not entries or (m and m.group(1).strip() != db):
+        try:
+            if rc != 0:
+                raise ExportError("archive_invalid", "pg_restore --list failed")
+            n_entries = check_listing(listing.decode(errors="replace"), db)
+        except ExportError:
             part.unlink(missing_ok=True)
-            raise ExportError("archive_invalid", f"the dump of {name} does not list correctly (pg_restore --list)")
-        checks.append({"name": name, "check": "pg_restore --list", "ok": True, "entries": len(entries)})
+            raise ExportError("archive_invalid", f"the dump of {name} does not list correctly (pg_restore --list)") from None
+        checks.append({"name": name, "check": "pg_restore --list", "ok": True, "entries": n_entries})
         final = ctx.staging / name
         part.rename(final)
         arts.append(Artifact(name, final, "database_dump", meta={"database": db}))

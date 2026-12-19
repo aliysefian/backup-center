@@ -66,6 +66,7 @@ def stack():
         ready(a), ready(b)
         psql(a, "sport_db", "CREATE TABLE t(id int, v text); INSERT INTO t SELECT g, 'row'||g FROM generate_series(1,500) g;")
         docker("exec", a, "createdb", "-U", "sport", "second")
+        docker("exec", a, "createdb", "-U", "sport", "emptydb")  # a real database without any object is a valid backup
         psql(a, "second", "CREATE TABLE s(id int); INSERT INTO s SELECT generate_series(1,50);")
         docker("exec", a, "createdb", "-U", "sport", WEIRD)
         psql(a, WEIRD, "CREATE TABLE w(id int); INSERT INTO w VALUES (7);")
@@ -94,7 +95,7 @@ def cfgdir(tmp_path, stack, monkeypatch):
         "version": 1, "server_id": "prod-1",
         "export": {"directory": str(tmp_path / "sftp-root" / "exports"), "staging_directory": str(tmp_path / "staging"), "state_directory": str(tmp_path / "state"), "credentials_directory": str(cred)},
         "postgresql": {"instances": [
-            {"id": "sport-db", "deployment": "docker-compose", "project": "sport-production", "service": "postgres", "username": "sport", "databases": ["sport_db", "second", WEIRD, EVIL], "globals_backup": True, "credential_ref": "sport-backup"},
+            {"id": "sport-db", "deployment": "docker-compose", "project": "sport-production", "service": "postgres", "username": "sport", "databases": ["sport_db", "second", "emptydb", WEIRD, EVIL], "globals_backup": True, "credential_ref": "sport-backup"},
             {"id": "task-db", "deployment": "docker-compose", "project": "task-manager", "service": "postgres", "username": "sport", "databases": ["tasks"], "globals_backup": False, "credential_ref": "tasks-backup"},
         ]},
     }  # fmt: skip
@@ -125,9 +126,9 @@ def test_scenario_a_two_compose_projects_many_databases_applications_stay_online
     m = json.loads((d1 / "manifest.json").read_text())
     assert m["status"] == "completed" and m["provider"] == "postgresql_logical" and m["consistency"]["type"] == "DATABASE_LOGICAL" and m["consistency"]["cross_database_atomic"] is False
     names = {a["name"]: a for a in m["artifacts"]}
-    assert {"sport_db.dump", "second.dump", "globals.sql"} <= set(names) and len(names) == 5  # hostile names get neutral file names
+    assert {"sport_db.dump", "second.dump", "emptydb.dump", "globals.sql"} <= set(names) and len(names) == 6  # hostile names get neutral file names
     assert not any("evil" in n or "'" in n or " " in n for n in names)
-    assert sorted(x["name"] for x in m["metadata"]["databases"]) == sorted(["sport_db", "second", WEIRD, EVIL])
+    assert sorted(x["name"] for x in m["metadata"]["databases"]) == sorted(["sport_db", "second", "emptydb", WEIRD, EVIL])
     assert m["metadata"]["postgresql_version"].startswith("16") and m["verification"]["restore_tested"] is False
     assert (cfg.export_dir / "postgresql" / "task-db" / e2 / "tasks.dump").stat().st_size > 0
     # standard tools verify the export: sha256sum -c

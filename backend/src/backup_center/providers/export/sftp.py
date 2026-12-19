@@ -20,7 +20,7 @@ from ..proc import CommandError
 from ..ssh.client import ssh_base_opts, ssh_failure_kind
 
 SAFE_PATH = re.compile(r"^/exports(/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}){0,4}$")
-_LS = re.compile(r"^([\-dl])[rwxsStT-]{9}[.+@]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\w{3}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4})\s+(.+)$")
+_LS = re.compile(r"^([\-dl])[rwxsStT-]{9}[.+@]?\s+(?:\d+|\?)\s+\S+\s+\S+\s+(\d+)\s+\w{3}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4})\s+(.+)$")
 
 
 class RemoteMissing(CommandError):

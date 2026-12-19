@@ -564,3 +564,39 @@ def test_manifest_compatibility_between_the_toolkit_and_the_central_parser(produ
     raw = (producer["dir"] / eid / "manifest.json").read_bytes()
     m = mf.parse(raw, max_bytes=1 << 20, expect_server="prod-1", expect_source="media", expect_provider="files", expect_export_id=eid)
     assert m.provider == "files" and m.artifacts[0].kind == "files_archive" and m.consistency["type"] == "LIVE_FILE_COMPLETE".replace("COMPLETE", "COPY")
+
+
+def test_listing_parser_understands_the_real_openssh_output():
+    """Captured from a real internal-sftp: the link count is '?' and names are full paths."""
+    import subprocess
+
+    from backup_center.core.config import SSHConfig
+
+    out = ("sftp> ls -ln /exports/status\n"
+           "-rw-r--r--    ? 0        0             498 Dec 19 15:15 /exports/status/health.json\n"
+           "drwxr-xr-x    ? 0        0            4096 Dec 19 15:15 /exports/status/sub\n"
+           "-rw-r--r--    1 0        0         1234567 Jan  3  2025 /exports/status/old.json\n")
+
+    class Done:
+        returncode, stderr, stdout = 0, "", out
+
+    c = SftpClient(SSHConfig(host="prod.example.com", username="u", private_key_path="/k", known_hosts_path="/kh", mode="read_only_export"))
+    import backup_center.providers.export.sftp as m
+
+    orig = m.subprocess.run
+    m.subprocess.run = lambda *a, **k: Done()  # type: ignore[assignment]
+    try:
+        got = c.ls("/exports/status")
+    finally:
+        m.subprocess.run = orig
+    assert [(e.name, e.size, e.is_dir) for e in got] == [("health.json", 498, False), ("sub", 4096, True), ("old.json", 1234567, False)]
+    assert subprocess is not None
+
+
+def test_postgresql_exports_are_recognised_for_restore_verification():
+    from backup_center.core.config import ExportImportConfig, PostgresLogicalConfig
+    from backup_center.services.application import is_postgres_logical
+
+    pg = ExportImportConfig(export_source_id="a", export_provider="postgresql_logical")
+    assert is_postgres_logical(pg) and not is_postgres_logical(ExportImportConfig(export_source_id="a", export_provider="files")) and not is_postgres_logical(ExportImportConfig())
+    assert is_postgres_logical(PostgresLogicalConfig(container="c", username="u", databases=["d"])) and not is_postgres_logical(None)
