@@ -24,6 +24,7 @@ import remarkGfm from "remark-gfm";
 import { docs, groups, headingId, type DocPage } from "./content";
 import { AppLink, docHref, useRoute } from "./navigation";
 import { ProductTour } from "./ProductTour";
+import { ExportGuide } from "./ExportGuide";
 
 function Brand() {
   return (
@@ -43,6 +44,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
         <nav aria-label="Documentation">
           <AppLink className="overview-link" href="#/" onClick={onClose}><BookOpen /> Overview</AppLink>
           <AppLink className="tour-link" href="#/tour" onClick={onClose}><PlayCircle /> Product tour</AppLink>
+          <AppLink className="tour-link" href="#/guide" onClick={onClose}><PlayCircle /> Interactive setup guide</AppLink>
           {groups.map((group) => (
             <section className="nav-group" key={group}>
               <h2>{group}</h2>
@@ -139,7 +141,7 @@ function Home() {
           <p className="eyebrow">Self-hosted backup and disaster recovery</p>
           <h1>Know your backups can be restored.</h1>
           <p>Backup Center pulls PostgreSQL databases and file trees over SSH, verifies each snapshot at multiple levels, and keeps recovery understandable under pressure.</p>
-          <div className="intro-actions"><AppLink className="primary-button" href="#/tour">Explore the interface <ArrowRight /></AppLink><AppLink className="text-button" href={docHref("installation")}>Installation guide</AppLink></div>
+          <div className="intro-actions"><AppLink className="primary-button" href="#/tour">Explore the interface <ArrowRight /></AppLink><AppLink className="text-button" href="#/guide">Interactive setup guide</AppLink><AppLink className="text-button" href={docHref("installation")}>Installation guide</AppLink></div>
         </div>
         <div className="terminal-window" aria-label="Quick start commands">
           <div className="terminal-bar"><span /><span /><span /><strong>Quick start</strong><CopyButton value={quickStart} /></div>
@@ -221,7 +223,7 @@ export function App() {
   const [navOpen, setNavOpen] = React.useState(false);
   const doc = route.kind === "doc" ? docs.find((item) => item.slug === route.slug) : undefined;
   React.useEffect(() => {
-    document.title = route.kind === "tour" ? "Product Tour | Backup Center" : doc ? `${doc.title} | Backup Center` : "Backup Center Documentation";
+    document.title = route.kind === "tour" ? "Product Tour | Backup Center" : route.kind === "guide" ? "Interactive setup guide | Backup Center" : doc ? `${doc.title} | Backup Center` : "Backup Center Documentation";
   }, [doc, route.kind]);
 
   return (
@@ -236,7 +238,7 @@ export function App() {
           <ThemeButton />
           <a className="github-button" href="https://github.com/aliysefian/backup-center" target="_blank" rel="noreferrer"><Github /><span>GitHub</span></a>
         </header>
-        {route.kind === "home" ? <Home /> : route.kind === "tour" ? <ProductTour /> : doc ? <DocArticle doc={doc} /> : <main id="content" className="not-found"><h1>Document not found</h1><AppLink href="#/">Return to documentation</AppLink></main>}
+        {route.kind === "home" ? <Home /> : route.kind === "tour" ? <ProductTour /> : route.kind === "guide" ? <ExportGuide /> : doc ? <DocArticle doc={doc} /> : <main id="content" className="not-found"><h1>Document not found</h1><AppLink href="#/">Return to documentation</AppLink></main>}
       </div>
     </div>
   );

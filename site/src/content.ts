@@ -12,6 +12,7 @@ import security from "../../docs/SECURITY.md?raw";
 import troubleshooting from "../../docs/TROUBLESHOOTING.md?raw";
 import operations from "../../docs/OPERATIONS_RUNBOOK.md?raw";
 import application from "../../docs/APPLICATION_AWARE_BACKUP.md?raw";
+import tutorialExport from "../../docs/TUTORIAL_READ_ONLY_EXPORT.md?raw";
 import readOnlyExport from "../../docs/READ_ONLY_EXPORT.md?raw";
 import exportAudit from "../../docs/security/read-only-export-audit.md?raw";
 import exportThreat from "../../docs/security/read-only-export-threat-model.md?raw";
@@ -39,6 +40,7 @@ export const docs: DocPage[] = [
   { slug: "backup-configuration", title: "Backup configuration", summary: "Reference for sources, schedules, verification, and retention.", group: "Configure", content: backup },
   { slug: "application-aware-backup", title: "Application-aware backups (GitLab)", summary: "Native GitLab backups: fields, stages, retry and resume, verification, restore.", group: "Configure", content: application },
   { slug: "tutorial-infrastructure-postgresql", title: "Tutorial: protect a Compose app with PostgreSQL", summary: "Step by step: discover, create the PostgreSQL backup, verify, group, schedule, recover.", group: "Start", content: tutorial },
+  { slug: "tutorial-read-only-export", title: "Tutorial: Read-only Backup Export", summary: "Step by step, with diagrams: register, install, configure, schedule, verify, import, migrate.", group: "Start", content: tutorialExport },
   { slug: "infrastructure-postgresql", title: "Infrastructure, PostgreSQL and Backup Groups", summary: "Docker discovery, coverage, PostgreSQL logical backup, groups, scheduling, verification, recovery.", group: "Configure", content: infrastructure },
   { slug: "read-only-export", title: "Read-only Backup Export", summary: "The safest connection mode: the server makes its own backups, Backup Center only downloads them over read-only SFTP.", group: "Configure", content: readOnlyExport },
   { slug: "operations-runbook", title: "Operations runbook", summary: "Daily checks, rotations, upgrades, and maintenance.", group: "Operate", content: operations },

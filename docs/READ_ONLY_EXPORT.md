@@ -36,6 +36,8 @@ flowchart LR
 
 ## 1. What you get, step by step (quick start)
 
+> Prefer to be guided? The documentation website has an **Interactive setup guide** (type your values once, every command and the configuration update, progress is remembered) and a [written tutorial](TUTORIAL_READ_ONLY_EXPORT.md).
+
 1. **Backup Center → Read-only Export → Register a server.** Give it a name, the address and (recommended) the address Backup Center connects from. A key pair is generated **for this server only**; the private key stays in Backup Center.
 2. **On the production server** (as an administrator), download the release, verify it, install it with the public key:
    ```bash
