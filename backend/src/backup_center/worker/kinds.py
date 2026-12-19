@@ -142,6 +142,10 @@ def run_export_discovery(ctx: JobContext) -> str:
             raise PermanentFailure(str(e), "ssh_hostkey") from e
         raise TransientFailure(f"export discovery failed: {e}") from e
     result["status_documents"] = sorted(docs)
+    if (result.get("catalog") or {}).get("new"):
+        from ..monitoring import notify
+
+        notify.notify("export_discovered", f"New export published: {cfg.name}", f"{result['catalog']['new']} completed export(s) found; {result['pending']} waiting to be imported.", source_id=cfg.id, dedup_key=f"export_discovered:{cfg.id}:{ctx.job_id}")
     ctx.put(result=result)
     ctx.log("INFO", f"discovery: {result}")
     return "COMPLETED"

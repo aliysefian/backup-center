@@ -600,3 +600,41 @@ def test_postgresql_exports_are_recognised_for_restore_verification():
     pg = ExportImportConfig(export_source_id="a", export_provider="postgresql_logical")
     assert is_postgres_logical(pg) and not is_postgres_logical(ExportImportConfig(export_source_id="a", export_provider="files")) and not is_postgres_logical(ExportImportConfig())
     assert is_postgres_logical(PostgresLogicalConfig(container="c", username="u", databases=["d"])) and not is_postgres_logical(None)
+
+
+# ------------------------------------------------------------------------------------------------ alerts
+def _active(key: str) -> bool:
+    from backup_center.models import AlertState
+
+    with session_scope() as s:
+        a = s.get(AlertState, key)
+        return bool(a and a.active)
+
+
+def test_alerts_keep_unreachable_overdue_and_reported_failure_apart(env, remote, producer, tmp_path):
+    from backup_center.scheduler.service import Scheduler
+
+    producer["make"]()
+    cfg = make_source(tmp_path)
+    run_import(cfg)
+    Scheduler().maintenance()
+    for ev in ("export_overdue", "export_generation_failed", "export_sftp_failed", "export_hostkey_mismatch", "export_import_failed", "export_rpo_exceeded"):
+        assert not _active(f"{ev}:{cfg.id}"), ev
+    old = datetime.now(UTC) - timedelta(hours=100)
+    with session_scope() as s:  # the newest export is now 100 hours old and the server is reachable
+        for r in s.scalars(select(ExportCatalog)).all():
+            r.completed_at = old
+        for sn in s.scalars(select(Snapshot)).all():
+            sn.created_at = old
+    Scheduler().maintenance()
+    assert _active(f"export_overdue:{cfg.id}") and _active(f"export_rpo_exceeded:{cfg.id}") and not _active(f"export_sftp_failed:{cfg.id}")
+    with session_scope() as s:  # the server becomes unreachable: we can no longer say production is overdue
+        exportsvc.record_connection(s, cfg.id, CommandError("connection timed out", transient=True))
+    Scheduler().maintenance()
+    assert _active(f"export_sftp_failed:{cfg.id}") and not _active(f"export_overdue:{cfg.id}")  # unreachable is NOT 'production failed'
+    with session_scope() as s:
+        exportsvc.record_connection(s, cfg.id, None)
+        row = s.get(ExportStatus, cfg.id)
+        row.health = {"sources": [{"id": "media", "last_status": "failed", "last_failure_category": "pg_auth_failed"}], "storage": {"storage_pressure": True}}
+    Scheduler().maintenance()
+    assert _active(f"export_generation_failed:{cfg.id}") and _active(f"export_storage_pressure:{cfg.id}") and not _active(f"export_sftp_failed:{cfg.id}")
