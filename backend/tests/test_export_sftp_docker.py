@@ -164,6 +164,46 @@ def test_scenario_a_real_postgresql_exports_are_imported_verified_and_restorable
         assert ok and {d["name"] for d in data["databases"]} == {"sport_db", "second"} and all(d["state"] == "backed_up" and d["sha256"] for d in data["databases"])
         assert data["export"]["producer_consistency"]["cross_database_atomic"] is False and (get_settings().verified_dir / snap.verified_path / "postgresql" / "sport_db.dump").is_file()
         assert tree_digest(box) == before
+        # Level 4: the isolated restore verification works on an imported export exactly as on a centrally generated backup
+        rdb = f"bxit-rdb-{uuid.uuid4().hex[:6]}"
+        subprocess.run(["docker", "run", "-d", "--name", rdb, "-e", "POSTGRES_USER=restore_admin", "-e", "POSTGRES_PASSWORD=rdb-pw", "-p", "127.0.0.1::5432", PG], check=True, capture_output=True)  # noqa: S603, S607
+        try:
+            for _ in range(60):
+                if subprocess.run(["docker", "exec", rdb, "pg_isready", "-U", "restore_admin"], capture_output=True).returncode == 0:  # noqa: S603, S607
+                    break
+                time.sleep(1)
+            time.sleep(2)
+            port = subprocess.run(["docker", "port", rdb, "5432/tcp"], capture_output=True, text=True).stdout.strip().split(":")[-1]  # noqa: S603, S607
+            pwf = tmp_path / "rdb_pw"
+            pwf.write_text("rdb-pw")
+            mp = pytest.MonkeyPatch()
+            for k, v in (("BC_RESTORE_DB_HOST", "127.0.0.1"), ("BC_RESTORE_DB_PORT", port), ("BC_RESTORE_DB_PASSWORD_FILE", str(pwf))):
+                mp.setenv(k, v)
+            from backup_center.core import config as _config
+
+            _config.reset_settings_cache()
+            try:
+                from backup_center.models import Verification
+                from backup_center.services import application as appsvc
+                from backup_center.worker import kinds
+
+                with session_scope() as s:
+                    jid = jobsvc.enqueue(s, cfg.id, kind="app_restore_test", params={"snapshot_id": sid}).id
+                jobsvc.claim_next("w")
+                assert kinds.run_app_restore_test(JobContext(jid, "w", get_settings(), cfg, 1)) == "COMPLETED"
+                with session_scope() as s:
+                    sn = s.get(Snapshot, sid)
+                    assert sn.verification_class == "RESTORE_VERIFIED"
+                    v = s.scalars(select(Verification).where(Verification.snapshot_id == sid, Verification.kind == "app_restore_test")).one()
+                    assert v.status == "passed" and sorted(v.details["restored_databases"]) == ["second", "sport_db"] and v.details["global_objects_restored"] is False
+                    rep = appsvc.recovery_readiness(s, get_settings(), sn)
+                names = {c["name"]: c for c in rep["checks"]}
+                assert names["restore verification (level 4)"]["ok"] is True and names["point-in-time recovery"]["ok"] is False and "Read-only Backup Export" in rep["source"]
+            finally:
+                mp.undo()
+                _config.reset_settings_cache()
+        finally:
+            subprocess.run(["docker", "rm", "-f", "-v", rdb], capture_output=True)  # noqa: S603, S607
         # the imported dump restores into a second throw-away PostgreSQL
         r = f"bxit-restore-{uuid.uuid4().hex[:6]}"
         start_pg(r)

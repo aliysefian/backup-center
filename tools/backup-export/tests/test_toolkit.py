@@ -331,3 +331,84 @@ def test_listing_check_accepts_empty_databases_and_rejects_wrong_or_missing_head
         check_listing("garbage", "app")
     with pytest.raises(ExportError, match="header"):
         check_listing(LISTING.format(db="app", n=0, rows=""), "app")
+
+
+# ------------------------------------------------------------------------------------------------ encryption (age), systemd, release
+AGE_STUB = """#!/bin/sh
+# stand-in for `age`: records the recipients and writes a recognisable ciphertext (the real tool is not installed in CI)
+out=""; recips=""
+while [ $# -gt 0 ]; do case "$1" in -r) recips="$recips $2"; shift 2;; -o) out="$2"; shift 2;; *) in="$1"; shift;; esac; done
+printf 'AGE-ENCRYPTED recipients:%s\\n' "$recips" > "$out"; cat "$in" >> "$out"
+"""
+RECIPIENT = "age1" + "q" * 58
+
+
+def test_encryption_marks_artifacts_and_never_publishes_plaintext(tmp_path, monkeypatch):
+    stub = tmp_path / "bin" / "age"
+    stub.parent.mkdir()
+    stub.write_text(AGE_STUB)
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}:{os.environ['PATH']}")
+    src = tmp_path / "app" / "m"
+    src.mkdir(parents=True)
+    (src / "a").write_text("SECRET-PLAINTEXT")
+    c = cfg_for(tmp_path, files={"sources": [{"id": "media", "path": str(src)}]}, postgresql={"instances": []}, gitlab={"instances": []}, encryption={"enabled": True, "age_recipients": [RECIPIENT]})
+    eid = runner.run_source(c, "media", wait_for_slot=1)
+    d = c.export_dir / "files" / "media" / eid
+    m = json.loads((d / "manifest.json").read_text())
+    assert [a["name"] for a in m["artifacts"]] == ["media.tar.gz.age"] and m["artifacts"][0]["encrypted"] is True
+    assert m["encryption"]["enabled"] is True and m["encryption"]["structure_verified_before_encryption"] is True and "recovery private key" in m["encryption"]["note"]
+    assert not list(d.glob("*.tar.gz")) and sorted(p.name for p in d.iterdir()) == ["checksums.sha256", "manifest.json", "media.tar.gz.age"]  # no plaintext in the export tree
+    import hashlib
+
+    assert hashlib.sha256((d / "media.tar.gz.age").read_bytes()).hexdigest() == m["artifacts"][0]["sha256"]  # the checksum is of the ciphertext
+
+
+def test_encryption_fails_closed_without_the_age_binary(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "/nonexistent")
+    src = tmp_path / "app" / "m"
+    src.mkdir(parents=True)
+    (src / "a").write_text("x")
+    c = cfg_for(tmp_path, files={"sources": [{"id": "media", "path": str(src)}]}, postgresql={"instances": []}, gitlab={"instances": []}, encryption={"enabled": True, "age_recipients": [RECIPIENT]})
+    with pytest.raises(ExportError) as e:
+        runner.run_source(c, "media", wait_for_slot=1)
+    assert e.value.category == "encryption_unavailable" and not list(c.export_dir.glob("files/media/*"))  # nothing is published unencrypted
+
+
+def test_generated_systemd_units_pass_systemd_analyze_verify(tmp_path):
+    import shutil
+    import subprocess
+
+    from bexport import systemd
+
+    if not shutil.which("systemd-analyze"):
+        pytest.skip("systemd-analyze not available")
+    exe = Path(__file__).resolve().parents[1] / "backup-export"
+    units = systemd.render(cfg_for(tmp_path), exe=str(exe))
+    d = tmp_path / "units"
+    d.mkdir()
+    for n, t in units.items():
+        (d / n).write_text(t)
+    r = subprocess.run(["systemd-analyze", "verify", *[str(d / n) for n in units]], capture_output=True, text=True, timeout=60)  # noqa: S603, S607
+    problems = [ln for ln in (r.stdout + r.stderr).splitlines() if ln and not any(x in ln for x in ("docker.service", "network-online", "Failed to load", "marked executable"))]
+    assert not [ln for ln in problems if "OnCalendar" in ln or "Unknown key" in ln or "Invalid" in ln or "Unknown section" in ln], problems
+
+
+def test_release_package_is_reproducible_and_verifiable(tmp_path):
+    import hashlib
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    outs = []
+    for i in (1, 2):
+        out = tmp_path / f"d{i}"
+        r = subprocess.run(["bash", str(root / "release.sh"), str(out)], capture_output=True, text=True, timeout=120)  # noqa: S603, S607
+        assert r.returncode == 0, r.stderr
+        outs.append(out)
+    a, b = (next(o.glob("*.tar.gz")) for o in outs)
+    assert hashlib.sha256(a.read_bytes()).hexdigest() == hashlib.sha256(b.read_bytes()).hexdigest()  # byte-identical: anyone can rebuild and compare
+    assert subprocess.run(["sha256sum", "-c", a.name + ".sha256"], cwd=a.parent, capture_output=True).returncode == 0  # noqa: S603, S607
+    import tarfile
+
+    names = tarfile.open(a).getnames()
+    assert any(n.endswith("/install.sh") for n in names) and any(n.endswith("/bexport/runner.py") for n in names) and not any("tests" in n or "__pycache__" in n for n in names)
