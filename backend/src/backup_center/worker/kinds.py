@@ -24,10 +24,20 @@ from ..verification.checksums import sha256_file
 from .context import JobContext
 
 
+def soften_empty_scope(checks: list[dict]) -> list[dict]:
+    """A connection test proves connectivity and permissions. A PostgreSQL source with no approved database yet (a wizard that was not
+    finished) is reported, but only a backup refuses to start without a scope."""
+    for c in checks:
+        if c["name"] == "databases in scope" and not c["ok"]:
+            c["severity"] = "warning"
+            c["detail"] = "no database approved yet: the connection works. Edit the source and approve at least one database before enabling backups"
+    return checks
+
+
 def run_connection_test(ctx: JobContext) -> str:
     ctx.set_state("PREFLIGHT")
     ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
-    checks = [c.as_dict() for c in local_checks(ctx.settings, restore=True) + source_checks(ctx.cfg, ssh)]
+    checks = soften_empty_scope([c.as_dict() for c in local_checks(ctx.settings, restore=True) + source_checks(ctx.cfg, ssh)])
     for c in checks:
         ctx.log("INFO" if c["ok"] else "ERROR", f"{c['name']}: {c['detail']}")
     ok = all(c["ok"] or c["severity"] == "warning" for c in checks)

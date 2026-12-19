@@ -282,3 +282,11 @@ def test_compose_container_is_resolved_by_labels_when_the_compose_file_is_invali
     app = PostgresLogicalConfig(deployment="docker-compose", compose_file="/srv/x/docker-compose.yml", compose_service="db", compose_project="x", username="u", databases=["a"])
     assert ContainerRef(app).resolve(Ssh()) == "c" * 64  # type: ignore[arg-type]
     assert "label=com.docker.compose.project=x" in calls[0] and "label=com.docker.compose.service=db" in calls[0]
+
+
+def test_connection_test_does_not_fail_on_an_empty_database_scope_but_a_backup_still_does():
+    from backup_center.worker.kinds import soften_empty_scope
+
+    out = soften_empty_scope([{"name": "databases in scope", "ok": False, "detail": "none", "severity": "error"}, {"name": "ssh", "ok": False, "detail": "x", "severity": "error"}])
+    assert out[0]["severity"] == "warning" and "approved" in out[0]["detail"]
+    assert out[1]["severity"] == "error"  # real failures stay failures
