@@ -261,3 +261,32 @@ def test_scheduled_discovery_enqueues_when_due_and_not_twice(env, source):
         s.scalars(select(InfraDiscoveryRun)).one().started_at = utcnow() - timedelta(hours=7)
     with session_scope() as s:
         assert infra.enqueue_due_discoveries(s) == ["off"]
+
+
+def test_compose_container_is_resolved_by_labels_when_the_compose_file_is_invalid_alone():
+    """A project split over several files: `docker compose -f first.yml ps` fails ('service has neither an image nor a build context')."""
+    from types import SimpleNamespace
+
+    from backup_center.core.config import PostgresLogicalConfig
+    from backup_center.providers.application.containers import ContainerRef
+
+    calls: list[list[str]] = []
+
+    class Ssh:
+        def exec(self, argv, **kw):
+            calls.append(argv)
+            if argv[:2] == ["docker", "compose"]:
+                raise AssertionError("the compose file must not be parsed")
+            return SimpleNamespace(stdout=("c" * 64) + "\n", ok=True)
+
+    app = PostgresLogicalConfig(deployment="docker-compose", compose_file="/srv/x/docker-compose.yml", compose_service="db", compose_project="x", username="u", databases=["a"])
+    assert ContainerRef(app).resolve(Ssh()) == "c" * 64  # type: ignore[arg-type]
+    assert "label=com.docker.compose.project=x" in calls[0] and "label=com.docker.compose.service=db" in calls[0]
+
+
+def test_connection_test_does_not_fail_on_an_empty_database_scope_but_a_backup_still_does():
+    from backup_center.worker.kinds import soften_empty_scope
+
+    out = soften_empty_scope([{"name": "databases in scope", "ok": False, "detail": "none", "severity": "error"}, {"name": "ssh", "ok": False, "detail": "x", "severity": "error"}])
+    assert out[0]["severity"] == "warning" and "approved" in out[0]["detail"]
+    assert out[1]["severity"] == "error"  # real failures stay failures

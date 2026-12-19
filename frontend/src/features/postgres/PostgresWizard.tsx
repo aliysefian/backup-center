@@ -117,6 +117,17 @@ export function PostgresWizard({ source }: { source?: Source }) {
     },
     onSuccess: (j) => setJobId(j.id),
   });
+  // the connection test runs against the SAVED source: write the current choices (databases, globals, ...) first, keeping an existing source's enabled flag
+  const syncedRef = React.useRef<string>("");
+  const wantSync = step === 8 && !!savedId;
+  const draftKey = JSON.stringify([d.databases, d.exclude_databases, d.auto_include_new, d.globals_enabled, d.globals_role_passwords, d.compression, d.verify_archives, d.times, d.retention, d.rpo_hours]);
+  React.useEffect(() => {
+    if (!wantSync || syncedRef.current === draftKey || save.isPending) return;
+    if (![0, 1, 2, 3].every((i) => Object.keys(stepErrors(i, d, editing)).length === 0)) return;
+    syncedRef.current = draftKey;
+    save.mutate(isEdit ? !!source?.enabled : false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantSync, draftKey]);
   const job = useJob(jobId);
   const running = !!jobId && (!job.data || isActiveState(job.data.state));
   const result = job.data?.state === "COMPLETED" ? (job.data.result as unknown as PgDiscovery) : null;
@@ -314,7 +325,11 @@ export function PostgresWizard({ source }: { source?: Source }) {
           {step === 8 && (
             <>
               <p className="text-xs text-muted-foreground">The checks run on the server through the worker. They verify SSH, Docker, the container, client tools and version compatibility, authentication, database permissions, free staging space and the selected scope.</p>
-              {savedId ? <ConnectionTest sourceId={savedId} canTest /> : <p className="text-xs text-warning">Validate the credentials in step 3 first: that saves the source (disabled) so the checks can run.</p>}
+              {savedId ? (<>
+                {stepErrors(3, d, editing).databases && <p role="alert" className="text-xs text-warning">{stepErrors(3, d, editing).databases} (step 4). The checks below use what is saved.</p>}
+                {save.isPending && <p className="text-xs text-muted-foreground" role="status">Saving your choices before the checks…</p>}
+                <ConnectionTest sourceId={savedId} canTest={!save.isPending} />
+              </>) : <p className="text-xs text-warning">Validate the credentials in step 3 first: that saves the source (disabled) so the checks can run.</p>}
             </>
           )}
 
