@@ -92,6 +92,7 @@ Run it locally with `cd site && npm ci && npm run dev`.
 | [docs/phase-1-implementation-audit.md](docs/phase-1-implementation-audit.md) | current offsite architecture, data safety assessment and remaining work |
 | [docs/phase-1-implementation-report.md](docs/phase-1-implementation-report.md) | verified changes, test results and outstanding disaster recovery acceptance |
 | [docs/APPLICATION_AWARE_BACKUP.md](docs/APPLICATION_AWARE_BACKUP.md) | GitLab native backups: how they work, every field, stages, retry and resume, consistency and verification classes, hooks, restore verification, troubleshooting, upgrade |
+| [docs/TUTORIAL_INFRASTRUCTURE_POSTGRESQL.md](docs/TUTORIAL_INFRASTRUCTURE_POSTGRESQL.md) | Step-by-step tutorial with diagrams: discover a Compose app, back up PostgreSQL, verify, group, schedule, recover |
 | [docs/INFRASTRUCTURE_AND_POSTGRESQL.md](docs/INFRASTRUCTURE_AND_POSTGRESQL.md) | Discovery, coverage, PostgreSQL logical backup (fields, privileges, resume, verification levels, manual recovery), Backup Groups, Compose config, scheduling, upgrade and rollback |
 | [docs/application-aware-backup-audit.md](docs/application-aware-backup-audit.md) | code audit and root cause of repeated live-volume backups |
 | [docs/BACKUP_CONFIGURATION.md](docs/BACKUP_CONFIGURATION.md) | full YAML reference, consistency modes, scheduling, CLI and API |

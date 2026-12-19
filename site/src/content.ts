@@ -12,6 +12,7 @@ import security from "../../docs/SECURITY.md?raw";
 import troubleshooting from "../../docs/TROUBLESHOOTING.md?raw";
 import operations from "../../docs/OPERATIONS_RUNBOOK.md?raw";
 import application from "../../docs/APPLICATION_AWARE_BACKUP.md?raw";
+import tutorial from "../../docs/TUTORIAL_INFRASTRUCTURE_POSTGRESQL.md?raw";
 import infrastructure from "../../docs/INFRASTRUCTURE_AND_POSTGRESQL.md?raw";
 import infrastructureAudit from "../../docs/infrastructure-discovery-audit.md?raw";
 import applicationAudit from "../../docs/application-aware-backup-audit.md?raw";
@@ -34,6 +35,7 @@ export const docs: DocPage[] = [
   { slug: "storage-configuration", title: "Storage", summary: "Lay out, protect, and monitor backup storage.", group: "Configure", content: storage },
   { slug: "backup-configuration", title: "Backup configuration", summary: "Reference for sources, schedules, verification, and retention.", group: "Configure", content: backup },
   { slug: "application-aware-backup", title: "Application-aware backups (GitLab)", summary: "Native GitLab backups: fields, stages, retry and resume, verification, restore.", group: "Configure", content: application },
+  { slug: "tutorial-infrastructure-postgresql", title: "Tutorial: protect a Compose app with PostgreSQL", summary: "Step by step: discover, create the PostgreSQL backup, verify, group, schedule, recover.", group: "Start", content: tutorial },
   { slug: "infrastructure-postgresql", title: "Infrastructure, PostgreSQL and Backup Groups", summary: "Docker discovery, coverage, PostgreSQL logical backup, groups, scheduling, verification, recovery.", group: "Configure", content: infrastructure },
   { slug: "operations-runbook", title: "Operations runbook", summary: "Daily checks, rotations, upgrades, and maintenance.", group: "Operate", content: operations },
   { slug: "integrity-verification", title: "Integrity verification", summary: "Understand every verification level and result state.", group: "Operate", content: integrity },

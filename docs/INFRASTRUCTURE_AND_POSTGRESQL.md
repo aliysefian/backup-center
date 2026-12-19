@@ -1,5 +1,7 @@
 # Docker infrastructure, PostgreSQL logical backup and Backup Groups
 
+> New here? Follow the [step-by-step tutorial](TUTORIAL_INFRASTRUCTURE_POSTGRESQL.md) first; this page is the reference.
+
 This page covers four connected features. All of them build on the existing platform (SSH pull, restic, the durable stage engine
 of [application-aware backups](APPLICATION_AWARE_BACKUP.md)); nothing in the classic sources changes.
 
@@ -66,8 +68,8 @@ the backup's own verification level is shown separately. Creating a second sourc
 ## 3. PostgreSQL logical backup
 
 ### Create it
-**Sources → New → PostgreSQL logical** (or **Back up** on an instance in Infrastructure). The ten-step wizard: server, instance, authentication,
-databases, globals, options, schedule/retention, destinations, review, enable. A new source starts **disabled**; scheduling is confirmed explicitly.
+**Sources → New → PostgreSQL logical** (or **Back up** on an instance in Infrastructure). The ten-step wizard: Server, PostgreSQL instance, Credentials & discovery, Database scope, Global objects, Storage destination,
+Schedule & retention, Verification policy, Preflight checks, Review & save. A new source starts **disabled**; scheduling is confirmed explicitly.
 
 ### Fields
 | Field | Meaning |

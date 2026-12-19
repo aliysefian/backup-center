@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import { Mermaid } from "./Mermaid";
 import remarkGfm from "remark-gfm";
 import { docs, groups, headingId, type DocPage } from "./content";
 import { AppLink, docHref, useRoute } from "./navigation";
@@ -201,7 +202,11 @@ function DocArticle({ doc }: { doc: DocPage }) {
               const resolved = rewriteLink(href, doc);
               return resolved?.startsWith("#") ? <AppLink href={resolved}>{children}</AppLink> : <a href={resolved}>{children}</a>;
             },
-            pre: ({ children }) => <div className="code-block"><CopyButton value={String((children as React.ReactElement<{ children?: React.ReactNode }>)?.props?.children ?? "").replace(/\n$/, "")} /><pre>{children}</pre></div>,
+            pre: ({ children }) => {
+              const child = children as React.ReactElement<{ className?: string; children?: React.ReactNode }>;
+              if (child?.props?.className?.includes("language-mermaid")) return <Mermaid source={String(child.props.children ?? "").replace(/\n$/, "")} />;
+              return <div className="code-block"><CopyButton value={String((children as React.ReactElement<{ children?: React.ReactNode }>)?.props?.children ?? "").replace(/\n$/, "")} /><pre>{children}</pre></div>;
+            },
           }}
         >{doc.content}</ReactMarkdown>
         <div className="doc-footer"><p>Found an issue in this guide?</p><a href={`https://github.com/aliysefian/backup-center/edit/main/docs/${doc.slug.replace(/-/g, "_").toUpperCase()}.md`} target="_blank" rel="noreferrer"><Github /> Edit on GitHub</a></div>
