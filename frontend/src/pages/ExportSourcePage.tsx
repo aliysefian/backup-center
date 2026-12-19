@@ -13,6 +13,7 @@ import { QueryState } from "@/components/query-state";
 import { Time } from "@/components/time";
 import { ConsistencyChip, VerificationClassChip } from "@/features/applications/classes";
 import { CATALOG, EvaluationChips } from "@/features/export/status";
+import { OffsiteCard } from "@/features/export/OffsiteCard";
 import { formatBytes, humanize } from "@/lib/format";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 
@@ -75,6 +76,7 @@ export default function ExportSourcePage() {
                 </Table>
               </CardContent>
             </Card>
+            {d.export_source_id && <OffsiteCard sourceId={d.source_id} snapshotIds={d.snapshots.map((x) => x.id)} canAdmin={can("admin")} />}
             <Card>
               <CardHeader><CardTitle>Transfer history</CardTitle></CardHeader>
               <CardContent className="space-y-1 text-xs">

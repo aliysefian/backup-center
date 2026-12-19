@@ -229,6 +229,10 @@ stateDiagram-v2
 * Backup Groups work unchanged: an export source is a normal source, and the group's run imports what is available. A group does **not** make separately scheduled components transactionally consistent.
 * Events (deduplicated): `export_overdue` (published nothing, while Backup Center *could* look), `export_generation_failed` (the server *reported* a failure), `export_sftp_failed` (cannot look; says nothing about production), `export_hostkey_mismatch`, `export_discovered`, `export_import_failed` (exports waiting, not imported), `export_checksum_mismatch`, `export_expired`, `export_artifact_missing`, `export_storage_pressure` (reported by the server), `export_rpo_exceeded`; replication and restore verification reuse `offsite_replication_failed` and `app_restore_verification_failed`.
 
+### Copying imported backups to S3
+
+On the **source page** (Read-only Export → the server → the source) the card **Copy to S3 (offsite)** lists your repositories. Tick one: from then on every import of that source is copied to it (encrypted, read back and checked) as soon as it is committed. *Also copy the N backups already imported* queues the older ones after showing their count and size. Add the repository first under *Storage → Repositories* ([OFFSITE_STORAGE.md](OFFSITE_STORAGE.md)). The copy is made by Backup Center; the production server needs no S3 access or credentials. A failed copy never fails the import.
+
 ## 9. Local retention (independent of Backup Center)
 
 `backup-export retention` (daily timer) deletes an export only if it is **both** older than `minimum_age_hours` **and** not among the newest `keep_last_successful` of its source. Backup Center cannot delete anything and its acknowledgements are never consulted (a compromised Backup Center could lie). If the protected exports alone exceed `max_export_bytes`, nothing protected is deleted: generation is **deferred** with the category `storage_pressure` and reported, instead of silently deleting.

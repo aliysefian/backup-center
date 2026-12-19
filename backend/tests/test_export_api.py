@@ -367,3 +367,26 @@ def test_deleting_a_plain_source_lets_the_same_id_be_created_again(client):
     _legacy(sid="reuse-me")  # would raise IntegrityError before
     with session_scope() as s:
         assert s.get(Source, "reuse-me") is not None
+
+
+def test_an_import_source_can_be_assigned_to_an_s3_repository_and_its_snapshots_are_queued_for_copy(client, srv):
+    from datetime import UTC, datetime
+
+    from backup_center.models import ReplicationJob, Snapshot, StorageRepository
+    from backup_center.services import offsite
+
+    h = srv["adm"]
+    publish_status([{"id": "media", "provider": "files"}])
+    client.post(f"{API}/servers/prod1/sources", json={"export_source_ids": ["media"]}, headers=h)
+    with session_scope() as s:
+        s.add(StorageRepository(id="r1", name="s3-main", provider="s3", bucket="b", enabled=False, assignments={}))
+        s.add(Snapshot(id="snap1", source_id="prod1-media", job_id="j1", created_at=datetime.now(UTC), storage_mode="filesystem", verified_path="x", logical_size=10))
+    r = client.patch("/api/v1/offsite/repositories/r1", json={"assignments": {"prod1-media": ["*"]}}, headers=h)
+    assert r.status_code == 200, r.text
+    assert client.patch("/api/v1/offsite/repositories/r1", json={"assignments": {"prod1-export": ["*"], "ghost": ["*"]}}, headers=h).status_code == 422  # unknown source
+    client.patch("/api/v1/offsite/repositories/r1", json={"assignments": {"prod1-media": ["*"]}}, headers=h)
+    with session_scope() as s:
+        s.get(StorageRepository, "r1").enabled = True
+        assert offsite.enqueue_snapshot(s, s.get(Snapshot, "snap1"))  # what the worker does after every committed backup, imported ones included
+        assert offsite.selected(s.get(StorageRepository, "r1"), "prod1-media", "media.tar.gz") and s.scalars(select(ReplicationJob)).all()
+        assert offsite.enqueue_snapshot(s, s.get(Snapshot, "snap1")) == []  # idempotent

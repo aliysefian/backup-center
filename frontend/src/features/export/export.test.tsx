@@ -177,3 +177,13 @@ describe("disabling the old way from the migration card", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
+
+describe("offsite (S3) assignment of an import source", () => {
+  it("adds and removes only this source, keeping every other assignment", async () => {
+    const { withAssignment } = await import("./OffsiteCard");
+    const cur = { other: ["*"], mine: ["gitlab-backup.tar"], empty: [] as string[] };
+    expect(withAssignment(cur, "mine", true)).toEqual({ other: ["*"], mine: ["*"] });
+    expect(withAssignment(cur, "mine", false)).toEqual({ other: ["*"] });
+    expect(withAssignment({}, "new", true)).toEqual({ new: ["*"] });
+  });
+});
