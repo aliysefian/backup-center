@@ -76,6 +76,9 @@ Roles are ordered viewer < operator < admin; each includes the rights of the low
 | Infrastructure inventory, coverage, PostgreSQL instance details, backup groups and their runs (read) | yes | yes | yes |
 | Run infrastructure discovery (read-only job), run a backup group, retry failed group components | no | yes | yes |
 | Register/edit servers and their scheduling policy, exclude resources, create/edit/delete backup groups | no | no | yes |
+| Read-only Backup Export: servers, export sources, published exports, coverage, migration state (read) | yes | yes | yes |
+| Read-only Backup Export: discover exports, test the SFTP connection, import available exports, retry a failed download | no | yes | yes |
+| Read-only Backup Export: register a server (generates its key pair), view the public key and install steps, scan and approve a host key, propose a configuration, create import sources, record migration statements | no | no | yes |
 | Notification policy: read, change, send test | no | no | yes |
 | Audit log | no | no | yes |
 | Update global defaults | no | no | yes |
@@ -180,3 +183,9 @@ The SSH key lets Backup Center log in as the backup user and run the commands li
 * `/api/v1/metrics`, `/api/docs`, `/api/openapi.json` have no application-level authentication unless `BC_METRICS_TOKEN_FILE` is set (metrics only); they rely on nginx returning 404 and on the internal network.
 * Signing key and restic password live on the same host as the data.
 * No immutable or offsite backups in the product.
+
+## 13. Read-only Backup Export (connection mode)
+
+The standard SSH mode gives Backup Center an unrestricted command channel to each production server: its key is as powerful as the account it logs in as. **Read-only Backup Export removes that channel**: the server makes its own backups with a local, root-owned toolkit and publishes finished ones into a chrooted directory that a shell-less account can read over `internal-sftp -R`. Backup Center holds a key that can only download. The controls are enforced on the production server (OpenSSH `ChrootDirectory`, forced read-only SFTP, `restrict`, root-owned files with no write permission for the account), so they remain in force if Backup Center and its keys are fully compromised. Residual risk (a stolen key can still download published exports; central storage is not protected by read-only SFTP) and the full threat model: [security/read-only-export-threat-model.md](security/read-only-export-threat-model.md). Operation: [READ_ONLY_EXPORT.md](READ_ONLY_EXPORT.md).
+
+Backup Center's own side: no code path builds a remote command in this mode (the SSH client and rsync refuse; hooks are rejected by validation); host keys are pinned per source and a mismatch is a recorded security event, never retried and never replaced without an administrator typing the verified fingerprint; manifests are untrusted, bounded and validated; nothing on the remote side is ever deleted or modified by Backup Center. SSH keys are stored like all other secrets in Backup Center: 0600 files under the data directory, **not encrypted at rest**: protect the data volume accordingly.
