@@ -39,7 +39,7 @@ flowchart LR
 > Prefer to be guided? The documentation website has an **Interactive setup guide** (type your values once, every command and the configuration update, progress is remembered) and a [written tutorial](TUTORIAL_READ_ONLY_EXPORT.md).
 
 1. **Backup Center → Read-only Export → Register a server.** Give it a name, the address and (recommended) the address Backup Center connects from. A key pair is generated **for this server only**; the private key stays in Backup Center.
-2. **On the production server** (as an administrator), download the release, verify it, install it with the public key:
+2. **Get the toolkit** (build it with `bash tools/backup-export/release.sh dist` from a reviewed checkout, or download the release `export-v<version>` once one is published; see [section 16](#16-upgrade-and-rollback)), **then on the production server** (as an administrator) verify it and install it with the public key:
    ```bash
    sha256sum -c backup-export-1.0.0.tar.gz.sha256
    tar xzf backup-export-1.0.0.tar.gz && cd backup-export-1.0.0
@@ -310,7 +310,7 @@ The server page tracks these steps and says who vouches for each: *computed by B
 * **Toolkit:** unpack the new release and run `./install.sh` again (idempotent; your `config.yaml`, credentials and exports are untouched). Roll back by unpacking the previous release and running its `install.sh`.
 * **Backup Center:** migration `0010` is additive ([UPGRADE_NOTES](UPGRADE_NOTES.md)); rollback is restoring the pre-upgrade metadata database. Disable or delete `export_import` sources before running an older image.
 * **Uninstall:** `./uninstall.sh` (keeps exports and configuration); `--purge-user` removes the account; `--purge-data` asks you to type `DELETE`.
-* **Release verification:** the package is reproducible (`release.sh` produces byte-identical output). Check `sha256sum -c` against the checksum published with the GitHub release; for stronger assurance sign it with your own OpenSSH key (`./release.sh dist --sign-key <key>`, verify with `ssh-keygen -Y verify`). There is no `curl | bash` installer.
+* **Release verification:** the package is reproducible (`release.sh` produces byte-identical output). The package is rebuilt from the repository by `bash tools/backup-export/release.sh dist`, or published as a GitHub Release by pushing a tag `export-v<version>` (workflow `release-export`; **it has not been run yet, so no release exists until you push such a tag**). Check `sha256sum -c`, and compare it with a build you made yourself; for stronger assurance sign it with your own OpenSSH key (`./release.sh dist --sign-key <key>`, verify with `ssh-keygen -Y verify`). There is no `curl | bash` installer.
 
 ## 17. Tested, and not tested
 
