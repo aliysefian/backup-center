@@ -72,7 +72,7 @@ def copy_into(box, host_dir: Path, rel: str) -> None:
     dest = f"/var/lib/backup-export/sftp-root/exports/{rel}"
     subprocess.run(["docker", "exec", box["ct"], "mkdir", "-p", str(Path(dest).parent)], check=True, capture_output=True)  # noqa: S603, S607
     subprocess.run(["docker", "cp", str(host_dir), f"{box['ct']}:{dest}"], check=True, capture_output=True)  # noqa: S603, S607
-    dx(box["ct"], "chown -R root:root /var/lib/backup-export/sftp-root/exports && find /var/lib/backup-export/sftp-root/exports -type d -exec chmod 755 {} + && find /var/lib/backup-export/sftp-root/exports -type f -exec chmod 644 {} +")
+    dx(box["ct"], "chown -R root:backup-export /var/lib/backup-export/sftp-root/exports && find /var/lib/backup-export/sftp-root/exports -type d -exec chmod 750 {} + && find /var/lib/backup-export/sftp-root/exports -type f -exec chmod 640 {} +")
 
 
 def host_cfg(tmp: Path, **sections):

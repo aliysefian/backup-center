@@ -11,10 +11,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 SCHEMA_VERSION = 1
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
-EXPORT_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$")
-SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
+EXPORT_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}\Z")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\Z")
+SHA_RE = re.compile(r"^[0-9a-f]{64}\Z")
 PROVIDERS = ("postgresql_logical", "gitlab", "files")
 PROVIDER_DIR = {"postgresql_logical": "postgresql", "gitlab": "gitlab", "files": "files"}
 KINDS = ("database_dump", "globals", "application_archive", "configuration", "files_archive")
@@ -64,7 +64,7 @@ class ExportManifest:
 
 
 def _ts(v: Any, what: str) -> datetime:
-    if not isinstance(v, str) or not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$", v):
+    if not isinstance(v, str) or not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})\Z", v):
         raise ManifestError("manifest_invalid", f"{what}: ISO-8601 timestamp expected")
     try:
         d = datetime.fromisoformat(v.replace("Z", "+00:00"))
@@ -148,8 +148,65 @@ def parse(raw: bytes, *, max_bytes: int, expect_server: str | None = None, expec
                           _small(doc.get("verification", {}), "verification"), _small(doc.get("encryption", {}), "encryption"), hashlib.sha256(raw).hexdigest())  # fmt: skip
 
 
-def parse_status_doc(raw: bytes, *, max_bytes: int = 262144) -> dict[str, Any]:
-    """The sanitized status documents (inventory, schedules, health): bounded JSON objects with a schema_version."""
+_CATEGORY = re.compile(r"[a-z_]{1,40}\Z")
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}T[0-9:.]{8,15}(Z|[+-]\d{2}:\d{2})?\Z")
+_VERSION = re.compile(r"[0-9A-Za-z.+-]{1,24}\Z")
+_CALENDAR = re.compile(r"[A-Za-z0-9 :*,./-]{1,80}\Z")
+
+
+def _int(v: Any, lo: int, hi: int, default: int | None = None) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else default
+
+
+def _iso(v: Any) -> str | None:
+    return v if isinstance(v, str) and _ISO.match(v) else None
+
+
+def _id(v: Any) -> str | None:
+    return v if isinstance(v, str) and ID_RE.match(v) else None
+
+
+def sanitize_status(kind: str, d: dict[str, Any]) -> dict[str, Any]:
+    """The producer's status documents are TEXT FROM THE REMOTE SIDE that ends up in alerts, notifications and the UI: only known fields with validated
+    shapes survive; everything else is dropped; categories are a closed alphabet (anything else becomes 'unknown')."""
+    out: dict[str, Any] = {"schema_version": 1, "generated_at": _iso(d.get("generated_at")), "server_id": _id(d.get("server_id"))}
+    items = [x for x in (d.get("sources") or []) if isinstance(x, dict)][:200]
+    srcs: list[dict[str, Any]] = []
+    for x in items:
+        sid = _id(x.get("id"))
+        if sid is None:
+            continue
+        if kind == "inventory":
+            prov = x.get("provider")
+            ret: dict[str, Any] = x["retention"] if isinstance(x.get("retention"), dict) else {}
+            latest = x.get("latest_export_id")
+            srcs.append({"id": sid, "provider": prov if prov in PROVIDERS else None, "enabled": bool(x.get("enabled", True)), "available_exports": _int(x.get("available_exports"), 0, 1_000_000, 0),
+                         "latest_export_id": latest if isinstance(latest, str) and EXPORT_ID_RE.match(latest) else None,
+                         "retention": {"minimum_age_hours": _int(ret.get("minimum_age_hours"), 0, 87600), "keep_last_successful": _int(ret.get("keep_last_successful"), 1, 1000)}})  # fmt: skip
+        elif kind == "schedules":
+            oc = x.get("on_calendar")
+            srcs.append({"id": sid, "on_calendar": oc if isinstance(oc, str) and _CALENDAR.match(oc) else None, "expected_interval_hours": _int(x.get("expected_interval_hours"), 1, 2160, 24), "jitter_seconds": _int(x.get("jitter_seconds"), 0, 3600, 0)})
+        else:
+            cat = x.get("last_failure_category")
+            st = x.get("last_status")
+            ex = x.get("last_success_export_id")
+            srcs.append({"id": sid, "last_start": _iso(x.get("last_start")), "last_status": st if st in ("running", "success", "failed") else None, "last_success": _iso(x.get("last_success")),
+                         "last_success_export_id": ex if isinstance(ex, str) and EXPORT_ID_RE.match(ex) else None, "last_failure_at": _iso(x.get("last_failure_at")),
+                         "last_failure_category": (cat if isinstance(cat, str) and _CATEGORY.match(cat) else "unknown") if cat is not None else None})  # fmt: skip
+    out["sources"] = srcs
+    if kind == "inventory":
+        tv = d.get("toolkit_version")
+        out["toolkit_version"] = tv if isinstance(tv, str) and _VERSION.match(tv) else None
+    if kind == "health":
+        stg: dict[str, Any] = d["storage"] if isinstance(d.get("storage"), dict) else {}
+        pct = stg.get("export_free_percent")
+        out["storage"] = {"export_free_percent": round(float(pct), 1) if isinstance(pct, (int, float)) and not isinstance(pct, bool) and 0 <= pct <= 100 else None,
+                          "storage_pressure": bool(stg.get("storage_pressure")), "protected_bytes": _int(stg.get("protected_bytes"), 0, 1 << 62, 0)}  # fmt: skip
+    return out
+
+
+def parse_status_doc(raw: bytes, *, max_bytes: int = 262144, kind: str | None = None) -> dict[str, Any]:
+    """A status document (inventory, schedules, health): a bounded JSON object with schema_version 1; with `kind` it is also reduced to validated fields."""
     if len(raw) > max_bytes:
         raise ManifestError("status_too_large", "status document too large")
     try:
@@ -158,4 +215,4 @@ def parse_status_doc(raw: bytes, *, max_bytes: int = 262144) -> dict[str, Any]:
         raise ManifestError("status_invalid", str(e)) from e
     if not isinstance(d, dict) or d.get("schema_version") != 1:
         raise ManifestError("status_invalid", "unsupported status document")
-    return d
+    return sanitize_status(kind, d) if kind else d

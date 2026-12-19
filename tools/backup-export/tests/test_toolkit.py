@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from bexport import config, publish, retention, runner, state, status
 from bexport.manifest import Artifact, build, checksums_text
 from bexport.util import ExportError, new_export_id, now, redact
@@ -41,7 +40,7 @@ def test_example_configuration_is_valid():
     (lambda d: d["postgresql"]["instances"][0].update(databases=[]), "non-empty"),
     (lambda d: d["postgresql"]["instances"][0].update(databases=["a\nb"]), "non-empty"),
     (lambda d: d["postgresql"]["instances"][0].update(credential_ref="../../etc/shadow"), "credential_ref"),
-    (lambda d: d["postgresql"]["instances"][0].update(password="x"), "unknown key"),
+    (lambda d: d["postgresql"]["instances"][0].update(password="x"), "unknown key"),  # noqa: S106
     (lambda d: d["postgresql"]["instances"][0].update(host="-oProxyCommand=x"), "host"),
     (lambda d: d["postgresql"]["instances"][1].update(id="sport-db"), "duplicate"),
     (lambda d: d["files"]["sources"][0].update(path="/etc/shadow"), "not an allowed"),
@@ -412,3 +411,40 @@ def test_release_package_is_reproducible_and_verifiable(tmp_path):
 
     names = tarfile.open(a).getnames()
     assert any(n.endswith("/install.sh") for n in names) and any(n.endswith("/bexport/runner.py") for n in names) and not any("tests" in n or "__pycache__" in n for n in names)
+
+
+# ------------------------------------------------------------------------------------------------ permissions of the export tree
+def test_permission_modes_are_strict_only_when_they_can_be_applied():
+    from bexport import perms
+
+    dmode, fmode, gid = perms.modes("no-such-group-xyz")
+    assert (dmode, fmode, gid) == (0o755, 0o644, None)  # not root / no group: falls back, and doctor reports it
+    assert perms.DIR_STRICT == 0o750 and perms.FILE_STRICT == 0o640 and not perms.DIR_STRICT & 0o007 and not perms.FILE_STRICT & 0o007
+
+
+def test_doctor_finds_paths_any_local_user_can_read(tmp_path):
+    from bexport import doctor
+
+    root = tmp_path / "exports"
+    (root / "a").mkdir(parents=True)
+    f = root / "a" / "x.dump"
+    f.write_text("d")
+    for p in (root, root / "a"):
+        p.chmod(0o750)
+    f.chmod(0o640)
+    assert doctor.world_accessible(root) == []
+    f.chmod(0o644)
+    assert doctor.world_accessible(root) == [str(f)]
+    (root / "a").chmod(0o751)
+    assert str(root / "a") in doctor.world_accessible(root)
+
+
+def test_a_trailing_newline_is_not_part_of_an_identifier():
+    from bexport import config as c
+
+    for rx, ok in ((c.ID_RE, "abc"), (c.NAME_RE, "a.b"), (c.CRED_RE, "cred")):
+        assert rx.match(ok) and not rx.match(ok + "\n")
+    d = raw()
+    d["postgresql"]["instances"][0]["username"] = "backup\n"
+    with pytest.raises(config.ConfigError):
+        config.parse(d)

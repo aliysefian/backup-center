@@ -14,8 +14,8 @@ import yaml
 
 from ..providers.proc import run
 
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 DBNAME_BAD = re.compile(r"[\x00-\x1f\x7f]")
 FORBIDDEN = ("/etc/shadow", "/etc/gshadow", "/root", "/proc", "/sys", "/dev", "/run/docker.sock", "/var/run/docker.sock")
 

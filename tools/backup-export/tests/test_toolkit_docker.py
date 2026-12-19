@@ -10,11 +10,9 @@ import tarfile
 import threading
 import time
 import uuid
-from pathlib import Path
 
 import pytest
 import yaml
-
 from bexport import config, runner
 from bexport.util import ExportError
 

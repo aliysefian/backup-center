@@ -17,7 +17,7 @@ from pathlib import Path
 
 from ...core.config import PostgresConfig, SSHConfig
 from ..proc import CommandError, run
-from ..ssh.client import SSHClient, ssh_base_opts
+from ..ssh.client import SSHClient, require_command_channel, ssh_base_opts
 
 _NICE_WRAP = (
     'if command -v ionice >/dev/null 2>&1; then exec nice -n {nice} ionice -c2 -n7 "$@"; '
@@ -100,6 +100,7 @@ def _free_port() -> int:
 
 @contextlib.contextmanager
 def ssh_tunnel(ssh: SSHConfig, target_host: str, target_port: int) -> Iterator[int]:
+    require_command_channel(ssh)  # a tunnel is a forwarding channel: never in Read-only Export mode
     port = _free_port()
     argv = [
         "ssh", *ssh_base_opts(ssh), "-N", "-o", "ExitOnForwardFailure=yes",

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\Z")
 
 
 class ExportError(Exception):
@@ -38,7 +38,7 @@ def new_export_id() -> str:
     return now().strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
 
 
-EXPORT_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
+EXPORT_ID_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}\Z")
 
 
 def sha256_file(p: Path, chunk: int = 1 << 20) -> str:

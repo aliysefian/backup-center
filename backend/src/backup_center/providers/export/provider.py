@@ -163,12 +163,12 @@ class ExportImportProvider(ApplicationBackupProvider):
     def discover_artifacts(self, ctx: ProviderContext) -> list[RemoteArtifact]:
         m = self._manifest(ctx)
         rd = self._remote_dir(ctx)
-        return [RemoteArtifact(a.name, KIND_MAP.get(a.kind, "application_archive"), rd, a.name, a.size, a.sha256, {"sensitive": a.sensitive, "encrypted": a.encrypted, "export_kind": a.kind, **a.meta}) for a in m.artifacts if a.kind != "configuration"]
+        return [RemoteArtifact(a.name, KIND_MAP.get(a.kind, "application_archive"), rd, a.name, a.size, a.sha256, {**a.meta, "sensitive": a.sensitive, "encrypted": a.encrypted, "export_kind": a.kind}) for a in m.artifacts if a.kind != "configuration"]
 
     def capture_configuration(self, ctx: ProviderContext) -> list[RemoteArtifact]:
         m = self._manifest(ctx)
         rd = self._remote_dir(ctx)
-        return [RemoteArtifact(a.name, "configuration", rd, a.name, a.size, a.sha256, {"sensitive": a.sensitive, "encrypted": a.encrypted, "export_kind": a.kind, **a.meta}) for a in m.artifacts if a.kind == "configuration"]
+        return [RemoteArtifact(a.name, "configuration", rd, a.name, a.size, a.sha256, {**a.meta, "sensitive": a.sensitive, "encrypted": a.encrypted, "export_kind": a.kind}) for a in m.artifacts if a.kind == "configuration"]
 
     def fetch(self, ctx: ProviderContext, a: RemoteArtifact, dest: Path, on_progress: Any, bwlimit_kbps: int | None) -> None:
         client = _client(ctx)

@@ -638,3 +638,56 @@ def test_alerts_keep_unreachable_overdue_and_reported_failure_apart(env, remote,
         row.health = {"sources": [{"id": "media", "last_status": "failed", "last_failure_category": "pg_auth_failed"}], "storage": {"storage_pressure": True}}
     Scheduler().maintenance()
     assert _active(f"export_generation_failed:{cfg.id}") and _active(f"export_storage_pressure:{cfg.id}") and not _active(f"export_sftp_failed:{cfg.id}")
+
+
+# ------------------------------------------------------------------------------------------------ hostile status documents and regex anchors
+def test_status_documents_from_the_server_are_reduced_to_validated_fields():
+    hostile = {"schema_version": 1, "generated_at": "not a date", "server_id": "../x", "sources": [
+        {"id": "ok", "last_status": "failed", "last_failure_category": "pg_auth_failed\n<script>alert(1)</script> " + "A" * 5000, "last_success": "<b>x</b>", "expected_interval_hours": "abc", "provider": "rm -rf /", "enabled": "yes"},
+        {"id": "../../etc", "last_status": "failed"}, {"id": "ok2", "last_failure_category": "pg_auth_failed", "last_status": "running", "last_success": "2026-12-19T01:00:00Z"}, "garbage", 7],
+        "storage": {"export_free_percent": 140, "storage_pressure": 1, "protected_bytes": "lots"}, "toolkit_version": "1.0\nevil"}
+    h = mf.parse_status_doc(json.dumps(hostile).encode(), kind="health")
+    assert [x["id"] for x in h["sources"]] == ["ok", "ok2"] and h["server_id"] is None and h["generated_at"] is None
+    assert h["sources"][0]["last_failure_category"] == "unknown" and h["sources"][0]["last_success"] is None  # a closed alphabet: markup and megabytes never reach an alert
+    assert h["sources"][1]["last_failure_category"] == "pg_auth_failed" and h["sources"][1]["last_success"] == "2026-12-19T01:00:00Z"
+    assert h["storage"] == {"export_free_percent": None, "storage_pressure": True, "protected_bytes": 0}
+    inv = mf.parse_status_doc(json.dumps({"schema_version": 1, "toolkit_version": "1.0\nevil", "sources": [{"id": "a", "provider": "rm -rf /", "available_exports": "x"}, {"id": "b", "provider": "files", "available_exports": 3}]}).encode(), kind="inventory")
+    assert inv["toolkit_version"] is None and inv["sources"][0]["provider"] is None and inv["sources"][0]["available_exports"] == 0 and inv["sources"][1]["provider"] == "files"
+    sch = mf.parse_status_doc(json.dumps({"schema_version": 1, "sources": [{"id": "a", "expected_interval_hours": "abc", "on_calendar": "x; rm\nfoo"}]}).encode(), kind="schedules")
+    assert sch["sources"][0]["expected_interval_hours"] == 24 and sch["sources"][0]["on_calendar"] is None
+    with pytest.raises(mf.ManifestError):
+        mf.parse_status_doc(b"x" * 300000)
+
+
+def test_identifiers_with_a_trailing_newline_are_not_accepted():
+    for rx, ok in ((mf.ID_RE, "abc"), (mf.EXPORT_ID_RE, "20261219T010000Z-deadbeef"), (mf.NAME_RE, "a.dump"), (mf.SHA_RE, "a" * 64), (sftpmod.SAFE_PATH, "/exports/files")):
+        assert rx.match(ok) and not rx.match(ok + "\n"), rx.pattern
+    with pytest.raises(ValueError):
+        sftpmod.check_path("/exports/files\n")
+
+
+def test_producer_metadata_cannot_override_what_the_importer_decides(env, remote, producer, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from backup_center.core.config import ExportImportConfig
+    from backup_center.providers.export.provider import ExportImportProvider
+
+    eid = producer["make"]()
+    d = json.loads((producer["dir"] / eid / "manifest.json").read_text())
+    d["artifacts"][0]["sensitive"] = True
+    d["artifacts"][0]["meta"] = {"sensitive": False, "encrypted": True, "export_kind": "configuration", "note": "kept"}
+    m = mf.parse(json.dumps(d).encode(), max_bytes=1 << 20)
+    prov = ExportImportProvider()
+    monkeypatch.setattr(prov, "_manifest", lambda ctx: m)
+    ctx = SimpleNamespace(app=ExportImportConfig(export_source_id="media", export_provider="files"), store=SimpleNamespace(get=lambda: {"remote": {"export_id": eid}}))
+    [art] = prov.discover_artifacts(ctx)  # type: ignore[arg-type]
+    assert art.meta["sensitive"] is True and art.meta["encrypted"] is False and art.meta["export_kind"] == "files_archive" and art.meta["note"] == "kept"
+
+
+def test_the_postgresql_tunnel_is_also_guarded():
+    from backup_center.core.config import SSHConfig
+    from backup_center.providers.postgresql.remote import ssh_tunnel
+
+    ssh = SSHConfig(host="prod.example.com", username="u", private_key_path="/k", known_hosts_path="/kh", mode="read_only_export")
+    with pytest.raises(ReadOnlyModeError), ssh_tunnel(ssh, "127.0.0.1", 5432):
+        pass

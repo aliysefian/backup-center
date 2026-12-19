@@ -44,6 +44,9 @@ Holds the export private key and can reach the SSH port (or spoof it if the host
 | Change retention | policy is in `/etc/backup-export/config.yaml`, root-owned; deletion is local and never driven by a central acknowledgement |
 | Impersonate the server | strict host key checking with an administrator-approved key; a mismatch is a security event and is never retried |
 
+## Local users on the production host
+The published tree is `root:backup-export`, directories 0750 and files 0640: other local users, services and containers cannot read it (`backup-export doctor` fails if "other" has any access). The **producer** (root) and anyone with Docker access can of course read it; encryption (age) is the control for that.
+
 ## What an attacker can still do (residual risk, stated plainly)
 * **Download every published artifact.** Read-only protects integrity, not confidentiality. Mitigation: optional source-side `age` encryption with a recovery key kept off Backup Center.
 * Delete or alter the *central* copies if the central storage allows it. Read-only SFTP does not protect central storage: use the existing immutable/offsite repositories.

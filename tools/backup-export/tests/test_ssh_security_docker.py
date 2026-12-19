@@ -105,8 +105,30 @@ def test_installer_result_is_verified_by_the_doctor_on_the_host(box):
     r = dx(box["ct"], "backup-export doctor", check=False)
     assert r.returncode == 0, r.stdout
     for needle in ("export account exists", "no interactive shell", "password disabled", "no privileged group membership", "chroot directory chain", "export tree not writable",
-                   "private staging inaccessible", "credentials inaccessible", "forced command is read-only internal-sftp", "authorized_keys is root-controlled", "sshd disableforwarding = yes"):
+                   "published exports are not readable by other local users", "private staging inaccessible", "credentials inaccessible", "forced command is read-only internal-sftp", "authorized_keys is root-controlled", "sshd disableforwarding = yes"):
         assert any(needle in ln and ln.startswith("[PASS]") for ln in r.stdout.splitlines()), f"{needle}\n{r.stdout}"
+
+
+def test_published_exports_are_readable_only_by_root_and_the_sftp_group(box):
+    """Local users, services and containers on the production host must not be able to read dumps or secrets."""
+    ct = box["ct"]
+    modes = dx(ct, "find /var/lib/backup-export/sftp-root -mindepth 1 -printf '%y %m %u:%g %p\\n'").stdout.splitlines()
+    assert modes
+    for line in modes:
+        kind, mode, owner, path = line.split(" ", 3)
+        assert owner == "root:backup-export", line
+        assert mode == ("750" if kind == "d" else "640"), line
+    for cmd in ("cat /var/lib/backup-export/sftp-root/exports/status/health.json", "ls /var/lib/backup-export/sftp-root/exports", "find /var/lib/backup-export/sftp-root/exports -type f"):
+        r = dx(ct, f"su -s /bin/bash admin1 -c {cmd!r} >/dev/null 2>&1", check=False)
+        assert r.returncode != 0, f"an unrelated local user could run: {cmd}"
+    # a regression (somebody makes the tree world-readable) is caught by the doctor, which names the path
+    dx(ct, "chmod o+r /var/lib/backup-export/sftp-root/exports/status/health.json")
+    try:
+        r = dx(ct, "backup-export doctor", check=False)
+        assert r.returncode != 0 and any(ln.startswith("[FAIL] published exports are not readable by other local users") for ln in r.stdout.splitlines()), r.stdout
+    finally:
+        dx(ct, "chmod o-r /var/lib/backup-export/sftp-root/exports/status/health.json")
+    assert dx(ct, "backup-export doctor", check=False).returncode == 0
 
 
 def test_listing_and_download_work_and_match_the_checksums(box):

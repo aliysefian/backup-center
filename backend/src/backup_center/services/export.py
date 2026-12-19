@@ -65,7 +65,7 @@ def fetch_status(client: SftpClient, app: ExportImportConfig) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name in ("inventory", "schedules", "health"):
         try:
-            out[name] = mf.parse_status_doc(client.read_small(f"/exports/status/{name}.json", 262144))
+            out[name] = mf.parse_status_doc(client.read_small(f"/exports/status/{name}.json", 262144), kind=name)
         except RemoteMissing:
             continue
         except (ValueError, mf.ManifestError):
@@ -80,7 +80,7 @@ def store_status(s: Session, source_id: str, docs: dict[str, Any]) -> None:
         if k in docs:
             setattr(row, k, docs[k])
     gen = (docs.get("health") or docs.get("inventory") or {}).get("generated_at")
-    if isinstance(gen, str):
+    if isinstance(gen, str):  # already validated as an ISO timestamp by sanitize_status
         try:
             row.status_generated_at = datetime.fromisoformat(gen.replace("Z", "+00:00")).astimezone(UTC)
         except ValueError:

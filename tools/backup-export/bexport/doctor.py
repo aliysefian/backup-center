@@ -69,6 +69,17 @@ def tree_writable(root: Path, uid: int, gids: set[int]) -> list[str]:
     return bad
 
 
+def world_accessible(root: Path) -> list[str]:
+    """Paths of the export tree that ANY local user can read or enter (mode bits for 'other')."""
+    bad = []
+    for dp, dns, fns in os.walk(root):
+        for n in [*dns, *fns, ""]:
+            q = Path(dp) / n if n else Path(dp)
+            if os.lstat(q).st_mode & 0o007:
+                bad.append(str(q))
+    return bad
+
+
 def sshd_effective(user: str) -> dict[str, str] | None:
     try:
         r = subprocess.run(["sshd", "-T", "-C", f"user={user},host=localhost,addr=127.0.0.1"], capture_output=True, text=True, timeout=20, check=False)  # noqa: S603,S607
@@ -115,6 +126,8 @@ def run(cfg: Config, user: str = "backup-export", *, check_sshd: bool = True) ->
     out.append(Check("chroot directory chain is root-owned and not group/other writable", not prob, "; ".join(prob) or str(sftp_root)))
     w = tree_writable(cfg.export_dir, uid, gids)
     out.append(Check("export tree not writable by the export user", not w, ", ".join(w[:3]) or "no path is writable or owned by it"))
+    open_paths = world_accessible(cfg.export_dir)
+    out.append(Check("published exports are not readable by other local users", not open_paths, ", ".join(open_paths[:3]) or "readable only by root and the export group (strict modes)"))
     for label, p in (("private staging", cfg.staging_dir), ("credentials", cfg.credentials_dir), ("state", cfg.state_dir), ("configuration", Path("/etc/backup-export"))):
         if not p.exists():
             out.append(Check(f"{label} inaccessible to the export user", True, f"{p} does not exist yet", "skipped"))

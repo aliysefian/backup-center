@@ -50,7 +50,11 @@ usermod -p '*' "$USER_NAME"            # no password can ever match; key authent
 for g in $(id -nG "$USER_NAME"); do [ "$g" = "$USER_NAME" ] || die "$USER_NAME is a member of group $g: remove it (gpasswd -d $USER_NAME $g) and re-run"; done
 
 # ---- 3. directories: every component of the chroot is root-owned and not group/other writable
-install -d -m 0755 -o root -g root "$BASE" "$BASE/sftp-root" "$BASE/sftp-root/exports" "$BASE/sftp-root/exports/status"
+install -d -m 0755 -o root -g root "$BASE"
+# the SFTP account reads the export tree through its GROUP only: no other local user, service or container can read dumps or secrets
+install -d -m 0750 -o root -g "$USER_NAME" "$BASE/sftp-root" "$BASE/sftp-root/exports" "$BASE/sftp-root/exports/status"
+find "$BASE/sftp-root/exports" -mindepth 1 -type d -exec chgrp "$USER_NAME" {} + -exec chmod 0750 {} + 2>/dev/null || true
+find "$BASE/sftp-root/exports" -type f -exec chgrp "$USER_NAME" {} + -exec chmod 0640 {} + 2>/dev/null || true
 install -d -m 0700 -o root -g root "$BASE/private-staging" "$BASE/state"
 install -d -m 0700 -o root -g root "$ETC" "$ETC/credentials"
 for d in "$BASE" "$BASE/sftp-root" "$BASE/sftp-root/exports"; do
@@ -92,8 +96,8 @@ fi
 backup=""
 [ -e "$SSHD_DROPIN" ] && { backup="$(mktemp)"; cp -p "$SSHD_DROPIN" "$backup"; }
 install -m 0644 -o root -g root "$SRC/sshd/50-backup-export.conf" "$SSHD_DROPIN"
-if ! sshd -t 2>/tmp/backup-export-sshd-test.err; then
-  cat /tmp/backup-export-sshd-test.err >&2
+if ! sshd_err="$(sshd -t 2>&1)"; then
+  printf '%s\n' "$sshd_err" >&2
   if [ -n "$backup" ]; then cp -p "$backup" "$SSHD_DROPIN"; else rm -f "$SSHD_DROPIN"; fi
   die "sshd rejected the configuration; the previous state was restored and sshd was NOT reloaded"
 fi

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -173,10 +173,14 @@ def register_server(body: ServerIn, request: Request, s: DB, p: auth.Admin) -> d
         raise HTTPException(409, "a server or source with this id already exists")
     st = get_settings()
     priv, pub, fp = setup.generate_keypair(body.id)  # one key pair per server, generated here and never shared
-    sd = secret_dir(st, hub_id)
+    sd = st.data_dir / "secrets" / hub_id  # not created until the configuration is known to be valid
     raw = {"id": hub_id, "name": f"{body.name} (read-only export)", "enabled": True,
            "ssh": {"host": body.host, "port": body.port, "username": body.username, "private_key_path": str(sd / "ssh_key"), "known_hosts_path": str(sd / "known_hosts"), "mode": "read_only_export", "strict_host_key_checking": True},
            "application": {"type": "export_import", "server_id": body.production_server_id or body.id, "discovery_interval_minutes": body.discovery_interval_minutes}, "schedule": {"enabled": False}}  # fmt: skip
+    try:
+        SourceConfig.model_validate(raw)  # validate BEFORE any key or file is written
+    except ValidationError as e:
+        raise HTTPException(422, "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()[:3])) from e
     cfg = SourceConfig.model_validate(store_secrets(st, hub_id, raw, private_key=priv, known_hosts=None, pg_password=None))
     upsert_source(s, cfg, p.name)
     infra.ensure_server(s, body.id, body.name, hub_id).discovery = {"scheduled": False, "interval_hours": 24, "mode": "read_only_export"}
@@ -292,14 +296,19 @@ def create_sources(server_id: str, body: SourcesIn, request: Request, s: DB, p: 
     created, existing = [], []
     stt = get_settings()
     for eid in body.export_source_ids:
+        if not isinstance(eid, str) or not ID_RE.match(eid):  # the inventory is the server's own text: never build a path from an unchecked id
+            raise HTTPException(422, "invalid export source id")
         entry = inv.get(eid)
         if entry is None:
             raise HTTPException(422, f"{eid!r} is not in the inventory the server published (run a discovery first)")
+        if entry.get("provider") not in ("postgresql_logical", "gitlab", "files"):
+            raise HTTPException(422, f"{eid!r}: unsupported provider {entry.get('provider')!r}")
         sid = f"{server_id}-{eid}"[:63]
         if s.get(Source, sid):
             existing.append(sid)
             continue
-        interval = body.expected_interval_hours or next((x.get("expected_interval_hours") for x in ((st.schedules if st else {}) or {}).get("sources", []) if isinstance(x, dict) and x.get("id") == eid), None) or 24
+        reported = next((x.get("expected_interval_hours") for x in ((st.schedules if st else {}) or {}).get("sources", []) if isinstance(x, dict) and x.get("id") == eid), None)
+        interval = body.expected_interval_hours or (reported if isinstance(reported, int) and not isinstance(reported, bool) and 1 <= reported <= 2160 else 24)
         sd = secret_dir(stt, sid)
         for name in ("ssh_key", "known_hosts"):
             src_file = Path(hub.config["ssh"]["private_key_path" if name == "ssh_key" else "known_hosts_path"])

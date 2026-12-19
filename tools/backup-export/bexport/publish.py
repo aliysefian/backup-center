@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import manifest as mf
+from . import perms
 from .util import ExportError, atomic_write, write_json
 
 
@@ -41,8 +42,9 @@ def publish(staging: Path, export_root: Path, provider: str, source_id: str, exp
     """Write manifest + checksums, normalise permissions, fsync, then rename into place. Never overwrites an existing export."""
     parent = export_root / provider / source_id
     parent.mkdir(parents=True, exist_ok=True)
+    perms.apply(export_root, is_dir=True)
     for d in (export_root / provider, parent):
-        os.chmod(d, 0o755)
+        perms.apply(d, is_dir=True)
     dest = parent / export_id
     if dest.exists():
         raise ExportError("publish_exists", f"export {export_id} already exists: refusing to overwrite")
@@ -53,13 +55,13 @@ def publish(staging: Path, export_root: Path, provider: str, source_id: str, exp
         raise ExportError("artifact_missing", f"required artifacts missing from staging: {sorted(missing)}")
     for extra in present - names:
         (staging / extra).unlink() if (staging / extra).is_file() else shutil.rmtree(staging / extra)  # nothing unlisted is ever published
-    write_json(staging / "manifest.json", manifest, 0o644)
-    atomic_write(staging / "checksums.sha256", mf.checksums_text(manifest), 0o644)
+    write_json(staging / "manifest.json", manifest, 0o600)
+    atomic_write(staging / "checksums.sha256", mf.checksums_text(manifest), 0o600)
     for p in staging.iterdir():
-        p.chmod(0o644)
+        perms.apply(p, is_dir=False)  # group-readable by the SFTP account only; no access for other local users
         with open(p, "rb") as f:
             os.fsync(f.fileno())
-    staging.chmod(0o755)
+    perms.apply(staging, is_dir=True)
     _fsync_dir(staging)
     os.rename(staging, dest)  # the atomic step
     _fsync_dir(parent)

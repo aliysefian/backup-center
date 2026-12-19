@@ -19,7 +19,7 @@ from ...core.config import SSHConfig
 from ..proc import CommandError
 from ..ssh.client import ssh_base_opts, ssh_failure_kind
 
-SAFE_PATH = re.compile(r"^/exports(/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}){0,4}$")
+SAFE_PATH = re.compile(r"^/exports(/[A-Za-z0-9][A-Za-z0-9_.-]{0,100}){0,4}\Z")
 _LS = re.compile(r"^([\-dl])[rwxsStT-]{9}[.+@]?\s+(?:\d+|\?)\s+\S+\s+\S+\s+(\d+)\s+\w{3}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4})\s+(.+)$")
 
 
@@ -40,6 +40,13 @@ class Entry:
     name: str
     size: int
     is_dir: bool
+
+
+def check_local(p: Path) -> str:
+    t = str(p)
+    if any(c in t for c in '"\n\r\x00') or t.startswith("-"):
+        raise ValueError("unsafe local path for an sftp batch command")
+    return t
 
 
 def check_path(p: str) -> str:
@@ -118,7 +125,7 @@ class SftpClient:
         with tempfile.TemporaryDirectory(prefix="bc-sftp-") as d:
             dest = Path(d) / "f"
             try:
-                r = self._batch([f'get "{check_path(path)}" "{dest}"'], timeout)
+                r = self._batch([f'get "{check_path(path)}" "{check_local(dest)}"'], timeout)
             except subprocess.TimeoutExpired as e:
                 raise CommandError("sftp download timed out", transient=True) from e
             if r.returncode != 0 or not dest.is_file():
@@ -135,7 +142,7 @@ class SftpClient:
         local.parent.mkdir(parents=True, exist_ok=True)
         if local.exists() and local.stat().st_size > expect_size:
             local.unlink()  # a partial file larger than the artifact cannot belong to it
-        cmd = f'reget "{remote}" "{local}"' if local.exists() and local.stat().st_size > 0 else f'get "{remote}" "{local}"'
+        cmd = f'reget "{remote}" "{check_local(local)}"' if local.exists() and local.stat().st_size > 0 else f'get "{remote}" "{check_local(local)}"'
         argv = ["sftp", *sftp_opts(self.cfg), *(["-l", str(int(bwlimit_kbps * 8))] if bwlimit_kbps else []), "-b", "-", "--", f"{self.cfg.username}@{self.cfg.host}"]
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # noqa: S603
         err_box: list[str] = []

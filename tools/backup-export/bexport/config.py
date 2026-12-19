@@ -9,9 +9,9 @@ from typing import Any
 
 import yaml
 
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
-CRED_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
+CRED_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -82,7 +82,7 @@ def _schedule(d: Any, where: str) -> Schedule:
         raise ConfigError(f"{where}: mapping expected")
     _only(d, {"on_calendar", "jitter_seconds", "expected_interval_hours"}, where)
     oc = d.get("on_calendar", "*-*-* 02:30:00")
-    if not isinstance(oc, str) or CTRL.search(oc) or not re.match(r"^[A-Za-z0-9 :*,./-]{1,80}$", oc):
+    if not isinstance(oc, str) or CTRL.search(oc) or not re.match(r"^[A-Za-z0-9 :*,./-]{1,80}\Z", oc):
         raise ConfigError(f"{where}.on_calendar: a systemd OnCalendar expression (letters, digits, space and : * , . / -)")
     return Schedule(oc, _int(d.get("jitter_seconds", 300), f"{where}.jitter_seconds", 0, 3600), _int(d.get("expected_interval_hours", 24), f"{where}.expected_interval_hours", 1, 24 * 90))
 
@@ -211,10 +211,10 @@ def parse(raw: dict[str, Any]) -> Config:
         if ref is not None and (not isinstance(ref, str) or not CRED_RE.match(ref)):
             raise ConfigError(f"{w}.credential_ref: a file name inside the credentials directory")
         user = p.get("username", "postgres")
-        if not isinstance(user, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_$.-]{0,62}$", user):
+        if not isinstance(user, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_$.-]{0,62}\Z", user):
             raise ConfigError(f"{w}.username: invalid role name")
         host = p.get("host")
-        if host is not None and (not isinstance(host, str) or not re.match(r"^[A-Za-z0-9._:-]{1,253}$", host) or host.startswith("-")):
+        if host is not None and (not isinstance(host, str) or not re.match(r"^[A-Za-z0-9._:-]{1,253}\Z", host) or host.startswith("-")):
             raise ConfigError(f"{w}.host: invalid host")
         pid = uniq(_id(p.get("id"), f"{w}.id"))
         if "retention" in p:
@@ -227,7 +227,7 @@ def parse(raw: dict[str, Any]) -> Config:
         gid = uniq(_id(g.get("id"), f"{w}.id"))
         if "retention" in g:
             src_ret[gid] = _retention(g["retention"], f"{w}.retention")
-        gls.append(GitlabInstance(gid, bool(g.get("enabled", True)), _container(g, w), [_file_path(x, f"{w}.config_files") for x in g.get("config_files", [])], bool(g.get("include_secrets", False)), _schedule(g.get("schedule"), f"{w}.schedule"), [str(x) for x in g.get("skip", []) if re.match(r"^[a-z_]{1,32}$", str(x))]))  # fmt: skip
+        gls.append(GitlabInstance(gid, bool(g.get("enabled", True)), _container(g, w), [_file_path(x, f"{w}.config_files") for x in g.get("config_files", [])], bool(g.get("include_secrets", False)), _schedule(g.get("schedule"), f"{w}.schedule"), [str(x) for x in g.get("skip", []) if re.match(r"^[a-z_]{1,32}\Z", str(x))]))  # fmt: skip
     for n, f in enumerate((raw.get("files") or {}).get("sources", []) if isinstance(raw.get("files") or {}, dict) else []):
         w = f"files.sources[{n}]"
         _only(f, {"id", "path", "sensitive", "schedule", "excludes", "retention"}, w)
@@ -241,7 +241,7 @@ def parse(raw: dict[str, Any]) -> Config:
     enc = raw.get("encryption") or {}
     _only(enc, {"enabled", "age_recipients"}, "encryption")
     rec = list(enc.get("age_recipients", []))
-    if enc.get("enabled") and (not rec or any((not isinstance(r, str)) or not re.match(r"^age1[a-z0-9]{50,}$", r) for r in rec)):
+    if enc.get("enabled") and (not rec or any((not isinstance(r, str)) or not re.match(r"^age1[a-z0-9]{50,}\Z", r) for r in rec)):
         raise ConfigError("encryption.age_recipients: at least one age public key (age1...) when encryption is enabled; never a private key")
     return Config(_id(raw.get("server_id"), "server_id"), cfg_dirs["export_dir"], cfg_dirs["staging_dir"], cfg_dirs["state_dir"], cfg_dirs["credentials_dir"], pgs, gls, fls,
                   _retention(raw.get("retention") or {}, "retention"), _limits(raw.get("limits") or {}), Encryption(bool(enc.get("enabled", False)), rec), src_ret)  # fmt: skip

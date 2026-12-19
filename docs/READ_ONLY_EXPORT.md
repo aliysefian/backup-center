@@ -66,15 +66,15 @@ Two identities, never the same:
 /var/lib/backup-export/                  root 0755
 ├── private-staging/                     root 0700   generation happens here; never reachable through SFTP
 ├── state/                               root 0700   locks, last-run state
-└── sftp-root/                           root 0755   the ChrootDirectory
-    └── exports/                         root 0755   what SFTP shows (directories 0755, files 0644, owned by root)
+└── sftp-root/                           root:backup-export 0750   the ChrootDirectory
+    └── exports/                         root:backup-export 0750   what SFTP shows (directories 0750, files 0640)
         ├── postgresql/<source>/<export-id>/{*.dump, globals.sql, manifest.json, checksums.sha256}
         ├── gitlab/<source>/<export-id>/...
         ├── files/<source>/<export-id>/...
         └── status/{inventory,schedules,health}.json
 ```
 
-OpenSSH requires every component of a chroot path to be root-owned and not group/other writable; the installer checks it and refuses otherwise. Staging and exports must be on the same filesystem (one atomic `rename`); this is checked at install time and at every publication.
+The export tree is readable by **root and the `backup-export` group only**: no other local user, service or container on the production host can read the dumps, role hashes or `gitlab-secrets.json` (the doctor fails if "other" has any access). OpenSSH requires every component of a chroot path to be root-owned and not group/other **writable**; group *read* is fine. The installer checks it and refuses otherwise. Staging and exports must be on the same filesystem (one atomic `rename`); this is checked at install time and at every publication.
 
 ## 3. OpenSSH configuration
 

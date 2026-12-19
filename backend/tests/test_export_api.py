@@ -244,3 +244,24 @@ def test_a_backup_group_with_an_export_source_imports_and_never_generates_on_the
         for j in jobs:
             cfg = SourceConfig.from_stored(s.get(Source, j.source_id).config)
             assert cfg.ssh.mode == "read_only_export"  # and such a job has no command channel (guard tested elsewhere)
+
+
+def test_hostile_inventory_ids_never_reach_the_filesystem(client, srv):
+    h = srv["adm"]
+    evil = "../../../../tmp/bc-evil"
+    publish_status([{"id": evil, "provider": "files"}, {"id": "ok", "provider": "rm -rf"}])
+    r = client.post(f"{API}/servers/prod1/sources", json={"export_source_ids": [evil]}, headers=h)
+    assert r.status_code == 422
+    assert client.post(f"{API}/servers/prod1/sources", json={"export_source_ids": ["ok"]}, headers=h).status_code == 422  # unknown provider
+    assert not Path("/tmp/bc-evil").exists() and not list((get_settings().data_dir / "secrets").glob("*evil*")) and not list((get_settings().data_dir / "secrets").glob("prod1-ok*"))
+    bad = client.post(f"{API}/servers", json={"id": "p9", "name": "x", "host": "h.example.com", "username": "bad user; rm"}, headers=h)
+    assert bad.status_code == 422 and not (get_settings().data_dir / "secrets" / "p9-export").exists()  # nothing is written for a rejected registration
+
+
+def test_unsafe_local_paths_are_refused_before_a_batch_command_is_built(tmp_path):
+    from backup_center.providers.export import sftp as m
+
+    for bad in ('/tmp/a"b', "/tmp/a\nb", "-evil"):
+        with pytest.raises(ValueError):
+            m.check_local(Path(bad))
+    assert m.check_local(tmp_path / "ok")
