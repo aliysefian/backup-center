@@ -224,3 +224,23 @@ def test_data_dir_secrets_are_not_exposed_by_the_source_api(client, srv):
     r = client.get("/api/v1/sources/prod1-export", headers=h)
     assert r.status_code == 200 and "PRIVATE KEY" not in r.text and "BEGIN OPENSSH" not in r.text
     assert get_settings() is not None
+
+
+def test_a_backup_group_with_an_export_source_imports_and_never_generates_on_the_server(client, srv):
+    h = srv["adm"]
+    publish_status([{"id": "media", "provider": "files"}, {"id": "sport-db", "provider": "postgresql_logical"}])
+    client.post(f"{API}/servers/prod1/sources", json={"export_source_ids": ["media", "sport-db"]}, headers=h)
+    body = {"id": "sport", "name": "Sport", "components": [{"source_id": "prod1-sport-db", "role": "database"}, {"source_id": "prod1-media", "role": "files"}]}
+    r = client.post("/api/v1/groups", json=body, headers=h)
+    assert r.status_code == 201, r.text
+    run = client.post("/api/v1/groups/sport/run", headers=h)
+    assert run.status_code == 202
+    from backup_center.services import groups as groupsvc
+
+    groupsvc.advance_all()
+    with session_scope() as s:
+        jobs = s.scalars(select(Job).where(Job.source_id.in_(("prod1-sport-db", "prod1-media")))).all()
+        assert jobs and {j.kind for j in jobs} == {"backup"}  # the component's job is an IMPORT of what the server published (a 'backup' job of an export_import source)
+        for j in jobs:
+            cfg = SourceConfig.from_stored(s.get(Source, j.source_id).config)
+            assert cfg.ssh.mode == "read_only_export"  # and such a job has no command channel (guard tested elsewhere)
