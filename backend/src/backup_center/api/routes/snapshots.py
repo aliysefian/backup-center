@@ -181,8 +181,17 @@ def pin(snap_id: str, request: Request, s: DB, p: auth.Operator, pinned: bool = 
 @router.post("/snapshots/{snap_id}/verify", response_model=JobOut, status_code=202)
 def verify(snap_id: str, body: VerifyIn, request: Request, s: DB, p: auth.Operator) -> Job:
     snap = _get(s, snap_id)
+    kind = "restore_test" if body.restore_test else "verify"
+    if body.restore_test and snap.application:
+        # an application-aware backup is restored by its provider (PostgreSQL: the isolated restore-db service), never by the generic database restore test
+        src = s.get(Source, snap.source_id)
+        cfg = SourceConfig.from_stored(src.config) if src else None
+        if cfg is not None and cfg.application is not None and cfg.application.type == "postgresql_logical":
+            if p.role != "admin":
+                raise HTTPException(403, "restore verification of an application backup needs the admin role")
+            kind = "app_restore_test"
     try:
-        job = jobsvc.enqueue(s, snap.source_id, kind="restore_test" if body.restore_test else "verify", trigger="api", params={"snapshot_id": snap_id}, requested_by=p.name)
+        job = jobsvc.enqueue(s, snap.source_id, kind=kind, trigger="api", params={"snapshot_id": snap_id}, requested_by=p.name)
     except jobsvc.ActiveJobExists as e:
         raise HTTPException(409, f"a job is already active for this source ({e.job_id})") from e
     auth.audit(s, p.name, "snapshot.verify", snap_id, {"restore_test": body.restore_test}, auth.client_ip(request))

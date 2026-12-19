@@ -187,3 +187,19 @@ def test_postgres_instance_details_endpoint(srv, client):
     assert d["container"] == "sport-postgres-1" and d["pg"]["status"] == "confirmed" and d["totals"]["databases"] == 3 and d["totals"]["protected"] == 3
     assert {x["name"] for x in d["databases"]} == {"sport_db", "analytics", "postgres"} and d["sources"] == ["pg-sport"] and d["last_successful_backup"] is None
     assert client.get("/api/v1/infrastructure/resources/nope/postgres", headers=viewer).status_code == 404
+
+
+def test_generic_restore_test_of_a_postgresql_snapshot_runs_the_application_restore_test(srv, client):
+    from backup_center.models import Job, Snapshot
+    from backup_center.models.base import utcnow
+
+    logical(auto_include_new=True)
+    with session_scope() as s:
+        s.add(Snapshot(source_id="pg-sport", job_id="jx", created_at=utcnow(), storage_mode="filesystem", verified_path="x/jx", logical_size=1, application={"type": "postgresql_logical"}))
+        sid = s.query(Snapshot).filter(Snapshot.job_id == "jx").one().id
+    op = login(client, "op")
+    assert client.post(f"/api/v1/snapshots/{sid}/verify", json={"restore_test": True}, headers=op).status_code == 403
+    r = client.post(f"/api/v1/snapshots/{sid}/verify", json={"restore_test": True}, headers=login(client, "admin"))
+    assert r.status_code == 202, r.text
+    with session_scope() as s:
+        assert s.get(Job, r.json()["id"]).kind == "app_restore_test"
