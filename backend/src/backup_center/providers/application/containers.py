@@ -34,7 +34,14 @@ class ContainerRef:
             assert c.container
             return c.container
         assert c.compose_service
-        out = ssh.exec([*self.compose_prefix(), "ps", "-q", c.compose_service], timeout=60).stdout.split()
+        out: list[str] = []
+        if c.compose_project:
+            # Docker's own compose labels identify the container without parsing the compose file, which fails when the project is split
+            # across several files (a service without an image or build in the first file is "an invalid compose project").
+            out = ssh.exec(["docker", "ps", "-q", "--no-trunc", "--filter", f"label=com.docker.compose.project={c.compose_project}",
+                            "--filter", f"label=com.docker.compose.service={c.compose_service}"], timeout=60, check=False).stdout.split()  # fmt: skip
+        if not out:
+            out = ssh.exec([*self.compose_prefix(), "ps", "-q", c.compose_service], timeout=60).stdout.split()
         ids = [x for x in out if _ID.fullmatch(x)]
         if not ids:
             raise CommandError(f"compose service {c.compose_service!r} has no running container")
