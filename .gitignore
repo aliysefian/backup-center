@@ -15,3 +15,6 @@ bc-data/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+dist/
+dist2/
+tools/backup-export/dist*/

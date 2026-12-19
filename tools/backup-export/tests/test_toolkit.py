@@ -448,3 +448,29 @@ def test_a_trailing_newline_is_not_part_of_an_identifier():
     d["postgresql"]["instances"][0]["username"] = "backup\n"
     with pytest.raises(config.ConfigError):
         config.parse(d)
+
+
+def test_release_is_identical_wherever_the_output_goes_and_never_contains_itself(tmp_path):
+    """Regression: writing the archive inside the tree being archived made the second build differ (it contained the first build's directory)."""
+    import hashlib
+    import shutil
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    inside = root / "dist-test-a"
+    inside2 = root / "dist-test-b"
+    try:
+        sums = []
+        for out in (inside, inside2, tmp_path / "outside"):
+            r = subprocess.run(["bash", str(root / "release.sh"), str(out)], capture_output=True, text=True, timeout=120, cwd=tmp_path)  # noqa: S603, S607
+            assert r.returncode == 0, r.stderr
+            sums.append(hashlib.sha256(next(out.glob("*.tar.gz")).read_bytes()).hexdigest())
+        assert len(set(sums)) == 1, sums  # inside the tree, in a second directory inside the tree, outside: all byte-identical
+        import tarfile
+
+        assert not any("dist" in n for n in tarfile.open(next(inside2.glob("*.tar.gz"))).getnames())
+        rel = subprocess.run(["bash", str(root / "release.sh"), "relative-out"], capture_output=True, text=True, timeout=120, cwd=tmp_path)  # noqa: S603, S607
+        assert rel.returncode == 0 and (tmp_path / "relative-out").is_dir()  # a relative output directory is relative to where YOU run it
+    finally:
+        shutil.rmtree(inside, ignore_errors=True)
+        shutil.rmtree(inside2, ignore_errors=True)
