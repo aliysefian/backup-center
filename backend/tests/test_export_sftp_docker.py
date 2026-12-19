@@ -1,3 +1,4 @@
+# ruff: noqa: F811
 """Backup Center against a REAL restricted sshd (BC_DOCKER_TESTS=1): the production side is the real toolkit installed by its real installer in a
 disposable container; the central side uses the real SftpClient, strict host-key checking and the real stage engine. Exports are produced on the host with
 real PostgreSQL containers and copied into the container the way the toolkit publishes them (root-owned, read-only for the export user).
