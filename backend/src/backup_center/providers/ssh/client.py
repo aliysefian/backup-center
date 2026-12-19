@@ -18,6 +18,15 @@ from ..proc import CmdResult, CommandError, run
 SSH_CONN_FAIL = 255
 
 
+class ReadOnlyModeError(CommandError):
+    """A remote command was requested for a server in Read-only Export mode. This is a programming error, never retried and never worked around."""
+
+
+def require_command_channel(cfg: SSHConfig) -> None:
+    if cfg.mode != "ssh":
+        raise ReadOnlyModeError(f"remote commands are forbidden for {cfg.host}: connection mode is {cfg.mode} (SFTP only)")
+
+
 def ssh_base_opts(cfg: SSHConfig, *, control: bool = False) -> list[str]:
     opts = [
         "-o", "BatchMode=yes",
@@ -41,6 +50,7 @@ def ssh_base_opts(cfg: SSHConfig, *, control: bool = False) -> list[str]:
 
 def rsh_command(cfg: SSHConfig) -> str:
     """The value for rsync -e (a single string parsed by rsync, so quote each token)."""
+    require_command_channel(cfg)
     return " ".join(shlex.quote(x) for x in ["ssh", *ssh_base_opts(cfg)])
 
 
@@ -50,6 +60,7 @@ class SSHClient:
     should_cancel: Callable[[], bool] | None = None
 
     def _argv(self, remote_cmd: str) -> list[str]:
+        require_command_channel(self.cfg)
         return ["ssh", *ssh_base_opts(self.cfg), "--", f"{self.cfg.username}@{self.cfg.host}", remote_cmd]
 
     def exec(

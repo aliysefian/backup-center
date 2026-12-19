@@ -8,7 +8,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from ..backup.pipeline import GUARANTEES, IntegrityFailure, PermanentFailure  # noqa: F401
+from ..backup.pipeline import GUARANTEES, IntegrityFailure, PermanentFailure, TransientFailure  # noqa: F401
 from ..backup.preflight import local_checks, read_password, source_checks
 from ..core.db import session_scope
 from ..core.paths import safe_join
@@ -19,6 +19,7 @@ from ..providers.proc import CommandError
 from ..providers.ssh.client import SSHClient
 from ..recovery.restore_test import run_restore_test
 from ..services import snapshots as snapsvc
+from ..services.application import is_postgres_logical as appsvc_is_pg
 from ..storage.restic import Restic
 from ..verification.checksums import sha256_file
 from .context import JobContext
@@ -36,6 +37,8 @@ def soften_empty_scope(checks: list[dict]) -> list[dict]:
 
 def run_connection_test(ctx: JobContext) -> str:
     ctx.set_state("PREFLIGHT")
+    if ctx.cfg.ssh.mode == "read_only_export":
+        return _export_connection_test(ctx)
     ssh = SSHClient(ctx.cfg.ssh, should_cancel=ctx.should_cancel)
     checks = soften_empty_scope([c.as_dict() for c in local_checks(ctx.settings, restore=True) + source_checks(ctx.cfg, ssh)])
     for c in checks:
@@ -52,6 +55,99 @@ def run_connection_test(ctx: JobContext) -> str:
             src.health_checked_at = utcnow()
     if not ok:
         raise PermanentFailure("connection test failed: " + "; ".join(f"{c['name']}: {c['detail']}" for c in checks if not c["ok"] and c["severity"] == "error"), "connection_test")
+    return "COMPLETED"
+
+
+def _export_connection_test(ctx: JobContext) -> str:
+    """Read-only SFTP only: key, pinned host key, the export directory and the published status. No command is run on the production server."""
+    from ..providers.export import manifest as mf
+    from ..providers.export.sftp import AuthRejected, HostKeyMismatch, SftpClient
+    from ..services import export as exportsvc
+
+    cfg = ctx.cfg
+    checks: list[dict] = [c.as_dict() for c in local_checks(ctx.settings, restore=True)]
+
+    def add(name: str, ok: bool, detail: str, severity: str = "error") -> None:
+        checks.append({"name": name, "ok": ok, "detail": detail, "severity": severity})
+        ctx.log("INFO" if ok else ("ERROR" if severity == "error" else "WARNING"), f"{name}: {detail}")
+
+    add("connection mode", True, "read_only_export: SFTP only; no remote command is run, no sudo, no Docker, nothing is written")
+    key_ok, kh_ok = Path(cfg.ssh.private_key_path).is_file(), Path(cfg.ssh.known_hosts_path).is_file()
+    add("ssh private key", key_ok, cfg.ssh.private_key_path if key_ok else "missing")
+    add("known_hosts (approved host key)", kh_ok, "present" if kh_ok else "no approved host key yet: scan and approve the server's host key first")
+    err: BaseException | None = None
+    if key_ok and kh_ok:
+        client = SftpClient(cfg.ssh, ctx.should_cancel)
+        try:
+            entries = client.ls("/exports")
+            add("sftp authentication and host key", True, f"{cfg.ssh.username}@{cfg.ssh.host}:{cfg.ssh.port} (host key matched known_hosts)")
+            add("export directory", True, "/exports: " + (", ".join(sorted(e.name for e in entries if e.is_dir)) or "empty"))
+            docs = exportsvc.fetch_status(client, cfg.application)  # type: ignore[arg-type]
+            add("published status", bool(docs), f"{', '.join(sorted(docs))} read (what the server REPORTED, not live health)" if docs else "no status documents yet (the toolkit has not run `backup-export status`)", "warning")
+            with session_scope() as s:
+                exportsvc.store_status(s, cfg.id, docs)
+        except HostKeyMismatch as e:
+            err = e
+            add("sftp authentication and host key", False, "the SSH host key does not match the approved one: SECURITY EVENT, not retried")
+        except AuthRejected as e:
+            err = e
+            add("sftp authentication and host key", False, "the server rejected the export key")
+        except Exception as e:  # noqa: BLE001
+            err = e
+            add("sftp authentication and host key", False, f"{type(e).__name__}: {str(e)[:200]}")
+    with session_scope() as s:
+        exportsvc.record_connection(s, cfg.id, err) if (key_ok and kh_ok) else None
+    _ = mf
+    ok = all(c["ok"] or c["severity"] == "warning" for c in checks)
+    ctx.put(result={"checks": checks, "ok": ok})
+    with session_scope() as s:
+        from ..models import Source
+
+        src = s.get(Source, cfg.id)
+        if src:
+            src.health = "ok" if ok else ("unreachable" if err is not None else "degraded")
+            src.health_detail = {"checks": checks}
+            src.health_checked_at = utcnow()
+    if not ok:
+        raise PermanentFailure("connection test failed: " + "; ".join(f"{c['name']}: {c['detail']}" for c in checks if not c["ok"] and c["severity"] == "error"), "connection_test")
+    return "COMPLETED"
+
+
+def run_export_discovery(ctx: JobContext) -> str:
+    """Read-only: lists the published exports of this source (catalog) and reads the producer's status documents. Imports nothing, deletes nothing."""
+    from ..providers.export.sftp import SftpClient
+    from ..services import export as exportsvc
+
+    cfg = ctx.cfg
+    app = exportsvc.export_app(cfg)
+    if app is None:
+        raise PermanentFailure("this source is not an export import source", "not_export")
+    ctx.set_state("PREFLIGHT")
+    client = SftpClient(cfg.ssh, ctx.should_cancel)
+    result: dict = {}
+    try:
+        docs = exportsvc.fetch_status(client, app)
+        with session_scope() as s:
+            exportsvc.store_status(s, cfg.id, docs)
+            if app.export_source_id:
+                result["catalog"] = exportsvc.refresh_catalog(s, cfg.id, cfg, client)
+            result["pending"] = exportsvc.pending_count(s, cfg.id)
+            exportsvc.record_connection(s, cfg.id, None)
+    except Exception as e:  # noqa: BLE001
+        with session_scope() as s:
+            exportsvc.record_connection(s, cfg.id, e)
+        from ..providers.export.sftp import HostKeyMismatch
+
+        if isinstance(e, HostKeyMismatch):
+            raise PermanentFailure(str(e), "ssh_hostkey") from e
+        raise TransientFailure(f"export discovery failed: {e}") from e
+    result["status_documents"] = sorted(docs)
+    if (result.get("catalog") or {}).get("new"):
+        from ..monitoring import notify
+
+        notify.notify("export_discovered", f"New export published: {cfg.name}", f"{result['catalog']['new']} completed export(s) found; {result['pending']} waiting to be imported.", source_id=cfg.id, dedup_key=f"export_discovered:{cfg.id}:{ctx.job_id}")
+    ctx.put(result=result)
+    ctx.log("INFO", f"discovery: {result}")
     return "COMPLETED"
 
 
@@ -115,6 +211,8 @@ def run_verify(ctx: JobContext) -> str:
 
 
 def run_app_discovery(ctx: JobContext) -> str:
+    if ctx.cfg.ssh.mode != "ssh":
+        raise PermanentFailure("application discovery runs remote commands and is not available in Read-only Export mode; the published inventory is read by the export discovery instead", "read_only_mode")
     """Read-only discovery of application installations on the host of this source. Nothing on the host is modified."""
     from ..providers.application.registry import get_provider
 
@@ -166,7 +264,7 @@ def _pg_restore_verification(ctx: JobContext) -> str:
     from ..recovery.restore_test import RestoreTestFailed, restore_db_ready
 
     app = ctx.cfg.application
-    assert app is not None and app.type == "postgresql_logical"
+    assert app is not None and appsvc_is_pg(app)
     with session_scope() as s:
         job = s.get(JobRow, ctx.job_id)
         assert job
@@ -194,7 +292,7 @@ def _pg_restore_verification(ctx: JobContext) -> str:
                 continue
             try:
                 meta = list_archive(dump)
-                dbcfg = DatabaseConfig(name=f"db{i:03d}", required_extensions=[e for e in app.expected_extensions.get(d["name"], [])])
+                dbcfg = DatabaseConfig(name=f"db{i:03d}", required_extensions=[e for e in (app.expected_extensions.get(d["name"], []) if app.type == "postgresql_logical" else [x for x in d.get("extensions", []) if x != "plpgsql"])])
                 res = run_restore_test(ctx.settings, ctx.job_id, dbcfg, dump, meta, {}, should_cancel=ctx.should_cancel, log=ctx.log)
                 res["database"] = d["name"]
                 results.append(res)
@@ -237,7 +335,7 @@ def run_app_restore_test(ctx: JobContext) -> str:
     from ..core.config import GitLabConfig
 
     app = ctx.cfg.application
-    if app is not None and app.type == "postgresql_logical":
+    if app is not None and appsvc_is_pg(app):
         return _pg_restore_verification(ctx)
     if not isinstance(app, GitLabConfig) or app.restore_verification is None:
         raise PermanentFailure("restore verification is not configured for this source", "not_configured")
@@ -635,3 +733,4 @@ def run_infra_discovery(ctx: JobContext) -> str:
 
 
 KINDS["infra_discovery"] = run_infra_discovery
+KINDS["export_discovery"] = run_export_discovery

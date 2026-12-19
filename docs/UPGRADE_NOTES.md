@@ -70,6 +70,12 @@ previous image.** Backup data (`verified/`, `repositories/`) is never modified b
 * **Restore:** restore the pre-upgrade `metadata.db`. Discovered inventory is lost and is rebuilt by running discovery again; backup data is unaffected.
 * **Rollback:** restore the pre-upgrade metadata database and start the previous image. `downgrade()` refuses. An older image rejects sources and jobs that use the new provider types (`postgresql_logical`, `compose_config`): disable or delete them first.
 
+## 0010 read-only backup export
+
+* **Migration:** adds `export_catalog` (one row per export a production server published: the dedupe record, never a second backup catalog) and `export_status` (what a server last *reported* and what Backup Center last *observed*), and recreates the partial unique index on active jobs so the read-only `export_discovery` job kind does not conflict with an import of the same source. No existing row is modified. Nothing changes for existing servers: Read-only Export is a new, opt-in connection mode (`ssh.mode`, default `ssh`).
+* **Restore:** restore the pre-upgrade `metadata.db`. The catalog is rebuilt by the next discovery; already imported backups are ordinary snapshots and are unaffected, but an export that was imported would be imported **again** if the catalog is lost (the snapshot exists, the catalog row does not). Delete the duplicate snapshot or let retention remove it.
+* **Rollback:** restore the pre-upgrade metadata database and start the previous image. `downgrade()` refuses. Sources that use `export_import` are rejected by an older image: disable or delete them first. The production-side toolkit is independent and keeps generating exports.
+
 ## Releases without a migration
 
 Source completeness checks (`directories[].expectations`), recovery objectives (`objectives`), multiple schedule times

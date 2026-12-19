@@ -186,3 +186,7 @@ Open the job: the warnings list names the cause. Frequent ones:
 ## Staging growing / disk filling
 
 `staging/<source>/_mirror` is permanent (one copy of each synced directory). Job trees of failed jobs are kept for 7 days for diagnosis and then removed (cancelled jobs remove theirs at once). `quarantine/` and `recovery/` are never cleaned automatically. See [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md#disk-full).
+
+## Read-only Backup Export
+
+See the table in [READ_ONLY_EXPORT.md](READ_ONLY_EXPORT.md#15-troubleshooting): unreachable server (unknown, not failed), host key mismatch, rejected manifests, expired exports, storage pressure on the server and `backup-export doctor` failures.

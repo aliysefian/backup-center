@@ -3,11 +3,13 @@ import * as React from "react";
 export type Route =
   | { kind: "home" }
   | { kind: "tour" }
+  | { kind: "guide" }
   | { kind: "doc"; slug: string; section?: string };
 
 function parseRoute(): Route {
   const value = window.location.hash.replace(/^#\/?/, "");
   if (value === "tour") return { kind: "tour" };
+  if (value === "guide") return { kind: "guide" };
   if (value.startsWith("docs/")) {
     const [path, query = ""] = value.split("?");
     const section = new URLSearchParams(query).get("section") ?? undefined;

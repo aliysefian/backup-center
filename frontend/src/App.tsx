@@ -18,6 +18,10 @@ const ComposeConfigPage = React.lazy(() => import("./pages/ComposeConfigPage"));
 const GroupsPage = React.lazy(() => import("./pages/GroupsPage"));
 const GroupDetailPage = React.lazy(() => import("./pages/GroupDetailPage"));
 const GroupEditorPage = React.lazy(() => import("./pages/GroupEditorPage"));
+const ExportServersPage = React.lazy(() => import("./pages/ExportServersPage"));
+const ExportServerPage = React.lazy(() => import("./pages/ExportServerPage"));
+const ExportSourcePage = React.lazy(() => import("./pages/ExportSourcePage"));
+const ExportWizardPage = React.lazy(() => import("./pages/ExportWizardPage"));
 const InfrastructurePage = React.lazy(() => import("./pages/InfrastructurePage"));
 const PostgresInstancePage = React.lazy(() => import("./pages/PostgresInstancePage"));
 const JobsPage = React.lazy(() => import("./pages/JobsPage"));
@@ -89,6 +93,11 @@ function RoutedPages() {
       <Route path="/groups/new" element={<Protected min="admin"><GroupEditorPage /></Protected>} />
       <Route path="/groups/:id" element={<Protected><GroupDetailPage /></Protected>} />
       <Route path="/groups/:id/edit" element={<Protected min="admin"><GroupEditorPage /></Protected>} />
+      <Route path="/export" element={<Protected><ExportServersPage /></Protected>} />
+      <Route path="/export/new" element={<Protected min="admin"><ExportWizardPage /></Protected>} />
+      <Route path="/export/sources/:sourceId" element={<Protected><ExportSourcePage /></Protected>} />
+      <Route path="/export/:serverId/setup" element={<Protected min="admin"><ExportWizardPage /></Protected>} />
+      <Route path="/export/:serverId" element={<Protected><ExportServerPage /></Protected>} />
       <Route path="/infrastructure" element={<Protected><InfrastructurePage /></Protected>} />
       <Route path="/infrastructure/:serverId/postgres/:resourceId" element={<Protected><PostgresInstancePage /></Protected>} />
       <Route path="/applications" element={<Protected><ApplicationsPage /></Protected>} />

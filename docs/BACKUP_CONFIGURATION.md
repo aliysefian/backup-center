@@ -426,3 +426,21 @@ curl -N -b jar $B/jobs/<job-id>/events                                          
 ```
 
 Roles required per endpoint are listed in [SECURITY.md](SECURITY.md#4-rbac-matrix). Failed logins are rate limited (429).
+
+## Read-only Backup Export sources (`application.type: export_import`)
+
+A source whose `ssh.mode` is `read_only_export` never runs a command on the production server; it imports completed exports that the server published itself ([READ_ONLY_EXPORT.md](READ_ONLY_EXPORT.md)). The two settings must go together: `ssh.mode: read_only_export` is valid only with `application.type: export_import`, and an `export_import` source must use that mode. Sources are normally created by the wizard (Read-only Export), not by hand.
+
+| Field | Meaning |
+|---|---|
+| `ssh.mode` | `ssh` (default, standard) or `read_only_export` (SFTP only; no hooks, no remote commands, no fallback) |
+| `ssh.username` | The dedicated export account (default `backup-export`) |
+| `application.export_source_id` | The id the production administrator gave the source in `/etc/backup-export/config.yaml`; omitted for the server's own connection source |
+| `application.export_provider` | `postgresql_logical`, `gitlab` or `files` |
+| `application.server_id` | The `server_id` the exports must carry; a manifest with another one is rejected |
+| `application.expected_interval_hours` | How often an export is expected when the server publishes no schedule (overdue after 1.5x + 1 h) |
+| `application.discovery_interval_minutes` | How often the scheduler looks for newly published exports (default 30; a read-only listing) |
+| `application.import_policy` | `all_missing` (default: every missed export becomes a snapshot, oldest first) or `latest_only` |
+| `application.max_manifest_bytes`, `max_artifact_bytes`, `max_exports_listed` | Bounds applied to untrusted remote input |
+
+The schedule of such a source is disabled; the scheduler's discovery interval triggers imports. Retention and offsite replication are the ordinary ones, applied to the imported snapshots.

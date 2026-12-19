@@ -3681,7 +3681,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/ServerIn"
+        "$ref": "#/components/schemas/backup_center__api__routes__infrastructure__ServerIn"
        }
       }
      },
@@ -4432,10 +4432,746 @@
      }
     }
    }
+  },
+  "/api/v1/export/servers": {
+   "get": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "List Servers",
+    "operationId": "list_servers_api_v1_export_servers_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response List Servers Api V1 Export Servers Get"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Register Server",
+    "operationId": "register_server_api_v1_export_servers_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/backup_center__api__routes__export__ServerIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "type": "object",
+         "title": "Response Register Server Api V1 Export Servers Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}": {
+   "get": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Get Server",
+    "operationId": "get_server_api_v1_export_servers__server_id__get",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Server Api V1 Export Servers  Server Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/setup": {
+   "get": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Get Setup",
+    "operationId": "get_setup_api_v1_export_servers__server_id__setup_get",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Setup Api V1 Export Servers  Server Id  Setup Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/config-template": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Config Template",
+    "description": "A PROPOSED /etc/backup-export/config.yaml for the administrator to review and install by hand. Nothing is sent to the server.",
+    "operationId": "config_template_api_v1_export_servers__server_id__config_template_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ConfigIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         },
+         "title": "Response Config Template Api V1 Export Servers  Server Id  Config Template Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/hostkey/scan": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Hostkey Scan",
+    "description": "ssh-keyscan from Backup Center. The result is NOT trusted until an administrator compares the fingerprint on the server and approves it.",
+    "operationId": "hostkey_scan_api_v1_export_servers__server_id__hostkey_scan_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Hostkey Scan Api V1 Export Servers  Server Id  Hostkey Scan Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/hostkey/approve": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Hostkey Approve",
+    "operationId": "hostkey_approve_api_v1_export_servers__server_id__hostkey_approve_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ApproveIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Hostkey Approve Api V1 Export Servers  Server Id  Hostkey Approve Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/discover": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Discover",
+    "description": "Read-only: lists the published exports and reads the server's own status documents over SFTP.",
+    "operationId": "discover_api_v1_export_servers__server_id__discover_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/test": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Test Connection",
+    "operationId": "test_connection_api_v1_export_servers__server_id__test_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/sources": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Create Sources",
+    "description": "Creates one import source per export source the server REPORTS in its inventory. It is the same source type for every provider: an import.",
+    "operationId": "create_sources_api_v1_export_servers__server_id__sources_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SourcesIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Create Sources Api V1 Export Servers  Server Id  Sources Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/sources/{source_id}": {
+   "get": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Source Detail",
+    "operationId": "source_detail_api_v1_export_sources__source_id__get",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Source Detail Api V1 Export Sources  Source Id  Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/sources/{source_id}/discover": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Source Discover",
+    "operationId": "source_discover_api_v1_export_sources__source_id__discover_post",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/sources/{source_id}/import": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Source Import",
+    "description": "Imports the oldest completed export that is not imported yet. It never generates a backup on the production server.",
+    "operationId": "source_import_api_v1_export_sources__source_id__import_post",
+    "parameters": [
+     {
+      "name": "source_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Source Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/catalog/{catalog_id}/retry": {
+   "post": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Retry Export",
+    "operationId": "retry_export_api_v1_export_catalog__catalog_id__retry_post",
+    "parameters": [
+     {
+      "name": "catalog_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Catalog Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/JobOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/export/servers/{server_id}/migration": {
+   "get": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Get Migration",
+    "operationId": "get_migration_api_v1_export_servers__server_id__migration_get",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Get Migration Api V1 Export Servers  Server Id  Migration Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "read-only export"
+    ],
+    "summary": "Set Migration",
+    "operationId": "set_migration_api_v1_export_servers__server_id__migration_put",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MigrationIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Set Migration Api V1 Export Servers  Server Id  Migration Put"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
   "schemas": {
+   "ApproveIn": {
+    "properties": {
+     "fingerprint": {
+      "type": "string",
+      "pattern": "^SHA256:[A-Za-z0-9+/=]{20,60}$",
+      "title": "Fingerprint",
+      "description": "the host key fingerprint YOU read on the production server"
+     },
+     "replace": {
+      "type": "boolean",
+      "title": "Replace",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "fingerprint"
+    ],
+    "title": "ApproveIn"
+   },
    "BackfillInput": {
     "properties": {
      "repository_id": {
@@ -4526,6 +5262,40 @@
      "source_id"
     ],
     "title": "ComponentIn"
+   },
+   "ConfigIn": {
+    "properties": {
+     "postgresql": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Postgresql",
+      "default": []
+     },
+     "gitlab": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Gitlab",
+      "default": []
+     },
+     "files": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Files",
+      "default": []
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "ConfigIn"
    },
    "ExportIn": {
     "properties": {
@@ -5198,6 +5968,46 @@
      "csrf_token"
     ],
     "title": "MeOut"
+   },
+   "MigrationIn": {
+    "properties": {
+     "recovery_validated": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Recovery Validated"
+     },
+     "admin_approved": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Admin Approved"
+     },
+     "legacy_credentials_revoked": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Legacy Credentials Revoked"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "MigrationIn"
    },
    "Page_JobOut_": {
     "properties": {
@@ -5923,39 +6733,6 @@
     "type": "object",
     "title": "ScheduleConfig"
    },
-   "ServerIn": {
-    "properties": {
-     "id": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "title": "Id",
-      "description": "defaults to the id of the connection source"
-     },
-     "name": {
-      "type": "string",
-      "maxLength": 200,
-      "minLength": 1,
-      "title": "Name"
-     },
-     "connection_source_id": {
-      "type": "string",
-      "title": "Connection Source Id"
-     }
-    },
-    "additionalProperties": false,
-    "type": "object",
-    "required": [
-     "name",
-     "connection_source_id"
-    ],
-    "title": "ServerIn"
-   },
    "ServerPatch": {
     "properties": {
      "name": {
@@ -6283,6 +7060,38 @@
     ],
     "title": "SourceOut"
    },
+   "SourcesIn": {
+    "properties": {
+     "export_source_ids": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Export Source Ids"
+     },
+     "expected_interval_hours": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 2160.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Interval Hours"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "export_source_ids"
+    ],
+    "title": "SourcesIn"
+   },
    "UserCreate": {
     "properties": {
      "username": {
@@ -6447,6 +7256,114 @@
     },
     "type": "object",
     "title": "VerifyIn"
+   },
+   "backup_center__api__routes__export__ServerIn": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "host": {
+      "type": "string",
+      "maxLength": 253,
+      "minLength": 1,
+      "title": "Host"
+     },
+     "port": {
+      "type": "integer",
+      "maximum": 65535.0,
+      "minimum": 1.0,
+      "title": "Port",
+      "default": 22
+     },
+     "username": {
+      "type": "string",
+      "maxLength": 32,
+      "minLength": 1,
+      "title": "Username",
+      "default": "backup-export"
+     },
+     "production_server_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Production Server Id",
+      "description": "the server_id of /etc/backup-export/config.yaml; defaults to the id"
+     },
+     "discovery_interval_minutes": {
+      "type": "integer",
+      "maximum": 1440.0,
+      "minimum": 5.0,
+      "title": "Discovery Interval Minutes",
+      "default": 30
+     },
+     "allowed_from": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Allowed From",
+      "description": "address or CIDR to pin the key to (from= in authorized_keys)"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "host"
+    ],
+    "title": "ServerIn"
+   },
+   "backup_center__api__routes__infrastructure__ServerIn": {
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id",
+      "description": "defaults to the id of the connection source"
+     },
+     "name": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "connection_source_id": {
+      "type": "string",
+      "title": "Connection Source Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name",
+     "connection_source_id"
+    ],
+    "title": "ServerIn"
    }
   }
  }

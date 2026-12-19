@@ -149,6 +149,7 @@ class Run:
     manifest_extra: dict[str, Any] | None = None
     verification_extra: dict[str, Any] | None = None
     application: dict[str, Any] | None = None
+    snapshot_time: datetime | None = None  # the time of the DATA when it differs from the job start (an imported export: when the producer finished it)
 
 
 def _cfg_dir(cfg: SourceConfig, name: str) -> DirectoryConfig:
@@ -821,6 +822,7 @@ def stage_commit(run: Run) -> str:
     ctx, cfg, st = run.ctx, run.ctx.cfg, run.ctx.settings
     ctx.set_state("REPOSITORY_COMMIT")
     started = ctx.started_at()
+    data_time = run.snapshot_time or started
     rel = verified_rel_path(cfg.id, started, ctx.job_id, st.timezone)
     dest = st.verified_dir / rel
     with session_scope() as s:
@@ -852,7 +854,7 @@ def stage_commit(run: Run) -> str:
         "RESTORE_VERIFIED" if has_db and restore_ok and run.restore_results else "CHECKSUM_VERIFIED" if verification["checksum_passed"] and run.files else "NOT_VERIFIED"
     )
     manifest = mf.build_manifest(
-        job_id=ctx.job_id, source_id=cfg.id, created_at=started, consistency_mode=consistency_label,
+        job_id=ctx.job_id, source_id=cfg.id, created_at=data_time, consistency_mode=consistency_label,
         guarantees=guarantees, config_revision=ctx.revision, files=run.files,
         verification=verification, resources=resources, storage_mode=st.storage_mode, warnings=warnings,
         extra={"consistency_class": consistency_class, "verification_class": verification_class, **(run.manifest_extra or {})},
@@ -874,7 +876,7 @@ def stage_commit(run: Run) -> str:
             repo = Restic(st.repositories_dir / cfg.id, st)
             repo.init()
             ctx.log("INFO", "committing snapshot to encrypted restic repository")
-            summ = repo.backup(run.job_dir, host=cfg.id, tags=[f"job:{ctx.job_id}", f"source:{cfg.id}"], time_iso=started.strftime("%Y-%m-%d %H:%M:%S"), should_cancel=ctx.should_cancel)
+            summ = repo.backup(run.job_dir, host=cfg.id, tags=[f"job:{ctx.job_id}", f"source:{cfg.id}"], time_iso=data_time.strftime("%Y-%m-%d %H:%M:%S"), should_cancel=ctx.should_cancel)
             restic_id = summ["snapshot_id"]
             if not repo.snapshot_exists(restic_id):
                 raise PermanentFailure("committed restic snapshot is not readable", "repo_commit")
@@ -897,7 +899,7 @@ def stage_commit(run: Run) -> str:
     snap_id = new_id()
     with session_scope() as s:
         snap = Snapshot(
-            id=snap_id, source_id=cfg.id, job_id=ctx.job_id, created_at=started, storage_mode=st.storage_mode, restic_snapshot_id=restic_id,
+            id=snap_id, source_id=cfg.id, job_id=ctx.job_id, created_at=data_time, storage_mode=st.storage_mode, restic_snapshot_id=restic_id,
             verified_path=rel, logical_size=size, file_count=len(run.files), status="verified" if final == "COMPLETED" else "verified_with_warnings",
             consistency_mode=consistency_label, verification=verification, manifest_sha256=manifest_sha, config_revision=ctx.revision,
             consistency_class=consistency_class, verification_class=verification_class, application=run.application,

@@ -17,7 +17,20 @@ from sqlalchemy import func, select
 
 from ..core.config import SourceConfig, get_settings
 from ..core.db import session_scope
-from ..models import ACTIVE_STATES, CloudRecoveryJob, Heartbeat, Job, Lease, RemoteRecoveryPoint, ReplicationJob, Snapshot, Source, StorageRepository, Verification
+from ..models import (
+    ACTIVE_STATES,
+    CloudRecoveryJob,
+    ExportStatus,
+    Heartbeat,
+    Job,
+    Lease,
+    RemoteRecoveryPoint,
+    ReplicationJob,
+    Snapshot,
+    Source,
+    StorageRepository,
+    Verification,
+)
 from ..models.base import new_id, utcnow
 from ..monitoring import notify
 from ..services import jobs as jobsvc
@@ -115,6 +128,10 @@ class Scheduler:
 
         with session_scope() as s:
             out["discoveries_started"] = infrasvc.enqueue_due_discoveries(s)
+            from ..services import export as exportsvc
+
+            out["export_discoveries_started"] = exportsvc.enqueue_due_discoveries(s)
+            out["export_imports_started"] = exportsvc.enqueue_pending_imports(s)
         out["group_runs_started"] = groupsvc.advance_all()  # Backup Groups: advance running runs, start scheduled ones
         return out
 
@@ -142,6 +159,8 @@ class Scheduler:
                 elif last is not None:
                     resolve.append(f"missing_backup:{src.id}")
                 self._source_alerts(s, src, cfg, alerts, resolve)
+                if cfg.application is not None and cfg.application.type == "export_import" and cfg.application.export_source_id:
+                    self._export_alerts(s, src, cfg, alerts, resolve, now)
                 # periodic health check, repository check, retention (only when idle)
                 active = s.scalar(select(Job.id).where(Job.source_id == src.id, Job.state.in_(ACTIVE_STATES), Job.kind != "connection_test"))
                 if active:
@@ -224,6 +243,42 @@ class Scheduler:
         drill = s.scalars(select(Verification).where(Verification.source_id == sid, Verification.kind == "recovery_drill").order_by(Verification.started_at.desc())).first()
         raise_or_clear("recovery_drill_failed", bool(drill and drill.status == "failed"), f"{cfg.name}: the latest offsite recovery drill failed",
                        f"Drill finished {drill.finished_at:%Y-%m-%d %H:%M} UTC without a verified restore." if drill and drill.finished_at else "The drill did not complete.")
+
+    def _export_alerts(self, s, src: Source, cfg: SourceConfig, alerts: list, resolve: list, now) -> None:  # noqa: ANN001
+        """Read-only Backup Export: keeps three things apart. 'overdue' = the production server published nothing new although we could look;
+        'sftp failed' = we cannot look (never reported as a production failure); 'lagging' = exports are waiting but are not being imported."""
+        from ..services import export as exportsvc
+
+        sid = src.id
+        ev = exportsvc.evaluate(s, sid, cfg, now)
+        st = s.get(ExportStatus, sid)
+        app = cfg.application
+        assert app is not None and app.type == "export_import"
+
+        def raise_or_clear(event: str, active: bool, title: str, body: str) -> None:
+            if active:
+                alerts.append((event, title, body, sid))
+            else:
+                resolve.append(f"{event}:{sid}")
+
+        raise_or_clear("export_overdue", ev.generation == "overdue", f"{cfg.name}: no new export was published",
+                       f"The production server published nothing for more than {int(ev.expected_interval_hours * 1.5)}h although Backup Center could reach it. Its backup timers or the toolkit may have stopped.")
+        raise_or_clear("export_generation_failed", ev.generation == "failed_reported", f"{cfg.name}: the production server reports that its backup failed",
+                       f"Reported failure category: {ev.reported_failure}. This is what the server REPORTED in its status document; check `journalctl -u backup-export-*` on it.")
+        down = st is not None and st.last_connect_ok is False and ev.connection == "failing"
+        raise_or_clear("export_sftp_failed", down, f"{cfg.name}: Backup Center cannot reach the production server over SFTP",
+                       f"{st.last_connect_error if st else ''}. This says nothing about whether the production server is generating backups.")
+        raise_or_clear("export_hostkey_mismatch", ev.connection == "hostkey_mismatch", f"{cfg.name}: the SSH host key of the production server changed",
+                       "Nothing was imported. Verify the change on the server (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) before approving the new key.")
+        raise_or_clear("export_import_failed", ev.importing in ("lagging", "failing"), f"{cfg.name}: published exports are waiting to be imported",
+                       f"{ev.pending} export(s) pending, {ev.failed} failed. Production is not affected; see the export catalog of this source.")
+        pressure = bool((((st.health or {}).get("storage")) or {}).get("storage_pressure")) if st else False
+        raise_or_clear("export_storage_pressure", pressure, f"{cfg.name}: the production server reports storage pressure",
+                       "Its exports exceed max_export_bytes with nothing deletable under the retention guarantees: it defers new exports instead of deleting protected ones.")
+        last = s.scalar(select(func.max(Snapshot.created_at)).where(Snapshot.source_id == sid))
+        rpo = timedelta(hours=cfg.rpo_hours(self.settings.freshness_hours))
+        raise_or_clear("export_rpo_exceeded", last is not None and (now - last) > rpo, f"{cfg.name}: the newest imported backup is older than its recovery point objective",
+                       f"Newest imported data is from {last:%Y-%m-%d %H:%M} UTC." if last else "")
 
     def _external_heartbeat(self) -> None:
         """Dead-man's switch: ping an external monitor (BC_HEARTBEAT_URL) only while the scheduler and a worker are alive, so the

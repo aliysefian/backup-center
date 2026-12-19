@@ -349,7 +349,7 @@ def test_additive_migration_preserves_historical_snapshots(tmp_path, monkeypatch
     command.upgrade(cfg, "head")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT id,logical_size FROM snapshots WHERE id='historical-id'").fetchone() == ("historical-id", 47)
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0010",)
     reset_settings_cache()
 
 

@@ -186,7 +186,7 @@ def verify(snap_id: str, body: VerifyIn, request: Request, s: DB, p: auth.Operat
         # an application-aware backup is restored by its provider (PostgreSQL: the isolated restore-db service), never by the generic database restore test
         src = s.get(Source, snap.source_id)
         cfg = SourceConfig.from_stored(src.config) if src else None
-        if cfg is not None and cfg.application is not None and cfg.application.type == "postgresql_logical":
+        if cfg is not None and cfg.application is not None and appsvc.is_postgres_logical(cfg.application):
             if p.role != "admin":
                 raise HTTPException(403, "restore verification of an application backup needs the admin role")
             kind = "app_restore_test"

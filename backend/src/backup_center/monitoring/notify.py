@@ -26,6 +26,8 @@ EVENTS = {
     "offsite_replication_failed": "error", "offsite_recovery_failed": "critical", "metadata_backup_stale": "error", "offsite_stale": "error",
     "repeated_warnings": "warning", "shrinking_backup": "error", "recovery_drill_failed": "error", "repository_check_failed": "error",
     # application-aware backups (info events are off by default)
+    "export_overdue": "error", "export_generation_failed": "error", "export_sftp_failed": "error", "export_hostkey_mismatch": "error", "export_discovered": "info", "export_import_failed": "error",
+    "export_checksum_mismatch": "error", "export_expired": "error", "export_artifact_missing": "error", "export_storage_pressure": "warning", "export_rpo_exceeded": "error",
     "app_backup_started": "info", "app_generation_failed": "error", "app_transfer_interrupted": "warning", "app_transfer_resumed": "info",
     # infrastructure discovery, PostgreSQL logical backup, groups, resource-aware scheduling (info events are off by default)
     "infra_new_postgres": "warning", "infra_new_unprotected_database": "warning", "infra_compose_changed": "info", "infra_postgres_unavailable": "error",

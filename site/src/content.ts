@@ -12,6 +12,10 @@ import security from "../../docs/SECURITY.md?raw";
 import troubleshooting from "../../docs/TROUBLESHOOTING.md?raw";
 import operations from "../../docs/OPERATIONS_RUNBOOK.md?raw";
 import application from "../../docs/APPLICATION_AWARE_BACKUP.md?raw";
+import tutorialExport from "../../docs/TUTORIAL_READ_ONLY_EXPORT.md?raw";
+import readOnlyExport from "../../docs/READ_ONLY_EXPORT.md?raw";
+import exportAudit from "../../docs/security/read-only-export-audit.md?raw";
+import exportThreat from "../../docs/security/read-only-export-threat-model.md?raw";
 import tutorial from "../../docs/TUTORIAL_INFRASTRUCTURE_POSTGRESQL.md?raw";
 import infrastructure from "../../docs/INFRASTRUCTURE_AND_POSTGRESQL.md?raw";
 import infrastructureAudit from "../../docs/infrastructure-discovery-audit.md?raw";
@@ -36,7 +40,9 @@ export const docs: DocPage[] = [
   { slug: "backup-configuration", title: "Backup configuration", summary: "Reference for sources, schedules, verification, and retention.", group: "Configure", content: backup },
   { slug: "application-aware-backup", title: "Application-aware backups (GitLab)", summary: "Native GitLab backups: fields, stages, retry and resume, verification, restore.", group: "Configure", content: application },
   { slug: "tutorial-infrastructure-postgresql", title: "Tutorial: protect a Compose app with PostgreSQL", summary: "Step by step: discover, create the PostgreSQL backup, verify, group, schedule, recover.", group: "Start", content: tutorial },
+  { slug: "tutorial-read-only-export", title: "Tutorial: Read-only Backup Export", summary: "Step by step, with diagrams: register, install, configure, schedule, verify, import, migrate.", group: "Start", content: tutorialExport },
   { slug: "infrastructure-postgresql", title: "Infrastructure, PostgreSQL and Backup Groups", summary: "Docker discovery, coverage, PostgreSQL logical backup, groups, scheduling, verification, recovery.", group: "Configure", content: infrastructure },
+  { slug: "read-only-export", title: "Read-only Backup Export", summary: "The safest connection mode: the server makes its own backups, Backup Center only downloads them over read-only SFTP.", group: "Configure", content: readOnlyExport },
   { slug: "operations-runbook", title: "Operations runbook", summary: "Daily checks, rotations, upgrades, and maintenance.", group: "Operate", content: operations },
   { slug: "integrity-verification", title: "Integrity verification", summary: "Understand every verification level and result state.", group: "Operate", content: integrity },
   { slug: "restore-guide", title: "Restore guide", summary: "Export snapshots, run restore tests, and recover data.", group: "Operate", content: restore },
@@ -45,6 +51,8 @@ export const docs: DocPage[] = [
   { slug: "architecture", title: "Architecture", summary: "Components, durable jobs, storage, and design decisions.", group: "Understand", content: architecture },
   { slug: "application-aware-backup-audit", title: "Application-aware backup audit", summary: "Why live Docker backups restart, and how the design addresses it.", group: "Understand", content: applicationAudit },
   { slug: "infrastructure-discovery-audit", title: "Infrastructure discovery audit", summary: "Why a new PostgreSQL provider, and how discovery, groups and scheduling were designed.", group: "Understand", content: infrastructureAudit },
+  { slug: "read-only-export-threat-model", title: "Read-only export threat model", summary: "What a fully compromised Backup Center can and cannot do to a production server.", group: "Understand", content: exportThreat },
+  { slug: "read-only-export-audit", title: "Read-only export audit", summary: "What the codebase already provided, what conflicted with the request, and what was reused.", group: "Understand", content: exportAudit },
   { slug: "security", title: "Security", summary: "Threat model, secrets, access control, and network boundaries.", group: "Understand", content: security },
 ];
 

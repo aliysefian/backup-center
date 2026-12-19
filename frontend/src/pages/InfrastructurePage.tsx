@@ -13,6 +13,7 @@ import { Field } from "@/components/field";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorPanel } from "@/components/error-panel";
 import { QueryState } from "@/components/query-state";
+import { StandardSshWarning } from "@/features/export/StandardSshWarning";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { ServerPanel } from "@/features/infrastructure/ServerPanel";
 import { SummaryCards } from "@/features/infrastructure/SummaryCards";
@@ -59,6 +60,7 @@ export default function InfrastructurePage() {
   const [reg, setReg] = React.useState(false);
   return (
     <div className="space-y-3">
+      <StandardSshWarning />
       <PageHeader
         title="Infrastructure"
         description="Docker servers, Compose projects, PostgreSQL instances and what protects them. Discovery is read-only; coverage is computed from the real backup configuration."

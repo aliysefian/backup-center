@@ -334,3 +334,7 @@ Docker's default `json-file` driver does not rotate. Configure it in `/etc/docke
 ## GitLab (application-aware) sources
 
 Daily: *Applications* page: backup age against RPO, retries, missing dependencies, offsite state. Weekly: open the latest job's *Backup execution* timeline and check that `generate` ran once (`generated 1×`). Monthly (or after a GitLab upgrade): run a **restore verification** on the separate restore host; until one passes the backup is shown as not proven restorable. After every GitLab upgrade run a manual backup and check that the version in the snapshot matches. Details and troubleshooting: [APPLICATION_AWARE_BACKUP.md](APPLICATION_AWARE_BACKUP.md).
+
+## Read-only Backup Export servers
+
+Daily: the *Read-only Export* page. Read **three separate things** for each source: the SFTP chip (what Backup Center observed), *exports on schedule / no new export / server reports a failure* (what the production server did), and *up to date / import lagging* (what was imported). Weekly: confirm `backup-export doctor` still passes on each server and that a restore verification of an imported PostgreSQL export passed recently. After a Backup Center outage the backlog is imported automatically, oldest first. Key rotation, emergency revocation, migration and rollback: [READ_ONLY_EXPORT.md](READ_ONLY_EXPORT.md).

@@ -138,6 +138,9 @@ class SSHConfig(Strict):
     strict_host_key_checking: bool = True
     connect_timeout: int = Field(default=30, ge=1, le=600)
     remote_tmp_dir: str = "/var/tmp"  # noqa: S108  # unique per-job staging dirs are created below this
+    # "ssh": the classic channel (remote commands, rsync). "read_only_export": SFTP only, against the restricted account of the backup-export toolkit;
+    # no remote command is ever run in this mode (SSHClient and rsync refuse), and there is no fallback to "ssh".
+    mode: Literal["ssh", "read_only_export"] = "ssh"
 
     @field_validator("host")
     @classmethod
@@ -655,6 +658,40 @@ class ComposeConfigConfig(ApplicationBase):
         return self
 
 
+EXPORT_PROVIDERS = ("postgresql_logical", "gitlab", "files")
+
+
+class ExportImportConfig(ApplicationBase):
+    """Central side of a Read-only Backup Export: imports completed exports that the production server generated and published by itself.
+    Backup Center runs nothing on that server. `export_source_id` is the id the production administrator gave the source in /etc/backup-export/config.yaml."""
+
+    type: Literal["export_import"] = "export_import"
+    export_source_id: str | None = None  # None: the server's inventory/connection source (no backups of its own)
+    export_provider: Literal["postgresql_logical", "gitlab", "files"] | None = None
+    server_id: str | None = None  # the production server_id the exports must carry (a mismatch is refused)
+    expected_interval_hours: int = Field(default=24, ge=1, le=24 * 90)  # when no schedule is published
+    discovery_interval_minutes: int = Field(default=30, ge=5, le=1440)  # how often the scheduler looks for newly published exports (a read-only SFTP listing)
+    max_manifest_bytes: int = Field(default=1 << 20, ge=1024, le=16 << 20)
+    max_artifact_bytes: int = Field(default=2 << 40, ge=1 << 20, le=64 << 40)
+    max_exports_listed: int = Field(default=500, ge=10, le=5000)
+    import_policy: Literal["all_missing", "latest_only"] = "all_missing"  # latest_only skips older unimported exports (marked 'skipped')
+
+    @field_validator("export_source_id")
+    @classmethod
+    def _sid(cls, v: str | None) -> str | None:
+        if v is not None and not ID_RE.match(v):
+            raise ValueError("export_source_id must match [a-z0-9][a-z0-9_-]*")
+        return v
+
+    @model_validator(mode="after")
+    def _chk(self) -> ExportImportConfig:
+        if self.hooks:
+            raise ValueError("hooks run remote commands and are not available in Read-only Export mode")
+        if (self.export_source_id is None) != (self.export_provider is None):
+            raise ValueError("export_source_id and export_provider go together (omit both for the server's inventory source)")
+        return self
+
+
 class ServerPolicy(Strict):
     """Resource-aware scheduling limits for ONE server (all optional: unset means "no limit beyond the global settings")."""
 
@@ -769,7 +806,7 @@ class SourceConfig(Strict):
     postgresql: PostgresConfig | None = None
     directories: list[DirectoryConfig] = []
     docker: DockerConfig | None = None
-    application: Annotated[GitLabConfig | PostgresLogicalConfig | ComposeConfigConfig, Field(discriminator="type")] | None = None  # application-aware provider (mutually exclusive with the sections above)
+    application: Annotated[GitLabConfig | PostgresLogicalConfig | ComposeConfigConfig | ExportImportConfig, Field(discriminator="type")] | None = None  # application-aware provider (mutually exclusive with the sections above)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
@@ -788,6 +825,10 @@ class SourceConfig(Strict):
         names = [d.name for d in self.directories]
         if len(set(names)) != len(names):
             raise ValueError("duplicate directory names")
+        if self.ssh.mode == "read_only_export" and (self.application is None or self.application.type != "export_import"):
+            raise ValueError("ssh.mode read_only_export is only valid with an export_import application (no remote command may be needed)")
+        if self.application is not None and self.application.type == "export_import" and self.ssh.mode != "read_only_export":
+            raise ValueError("an export_import source must use ssh.mode read_only_export")
         if self.application is not None:
             if self.postgresql is not None or self.directories or self.docker is not None:
                 raise ValueError("an application source cannot also define postgresql, directories or docker sections; create a separate source")

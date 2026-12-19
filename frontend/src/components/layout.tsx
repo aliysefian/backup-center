@@ -20,6 +20,7 @@ interface NavItem {
 export const NAV: NavItem[] = [
   { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/infrastructure", label: "Infrastructure", icon: Network },
+  { to: "/export", label: "Read-only Export", icon: ShieldCheck },
   { to: "/groups", label: "Backup Groups", icon: Layers },
   { to: "/sources", label: "Sources", icon: Server },
   { to: "/applications", label: "Applications", icon: Boxes },

@@ -1,4 +1,4 @@
-import { Link, useParams } from "react-router-dom";
+import { Link, Navigate, useParams } from "react-router-dom";
 import { PageHeader } from "@/components/page-header";
 import { QueryState } from "@/components/query-state";
 import { useSource } from "@/api/queries";
@@ -18,7 +18,7 @@ export default function SourceWizardPage() {
         title={id ? "Edit source" : "Add source"}
         description={<>Guided setup. <Link to="/sources" className="underline">Back to sources</Link></>}
       />
-      {id ? <QueryState q={q}>{(s) => (s.config.application?.type === "postgresql_logical" ? <PostgresWizard key={s.id} source={s} /> : s.config.application?.type === "compose_config" ? <ComposeConfigForm key={s.id} source={s} /> : s.config.application ? <GitLabWizard key={s.id} source={s} /> : <SourceWizard key={s.id} source={s} />)}</QueryState> : <SourceWizard />}
+      {id ? <QueryState q={q}>{(s) => (s.config.application?.type === "export_import" ? <Navigate to={`/export/sources/${s.id}`} replace /> : s.config.application?.type === "postgresql_logical" ? <PostgresWizard key={s.id} source={s} /> : s.config.application?.type === "compose_config" ? <ComposeConfigForm key={s.id} source={s} /> : s.config.application ? <GitLabWizard key={s.id} source={s} /> : <SourceWizard key={s.id} source={s} />)}</QueryState> : <SourceWizard />}
     </div>
   );
 }

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""backup-export: local backup producer. Runs, publishes, and exits. It listens on nothing and accepts no remote input."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from bexport import VERSION, config, doctor, retention, status, systemd  # noqa: E402
+from bexport.runner import run_source  # noqa: E402
+from bexport.util import ExportError  # noqa: E402
+
+DEFAULT_CONFIG = "/etc/backup-export/config.yaml"
+
+
+def load(args: argparse.Namespace) -> config.Config:
+    try:
+        return config.load(args.config)
+    except (config.ConfigError, OSError) as e:
+        print(f"configuration error: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="backup-export", description=__doc__)
+    ap.add_argument("--config", default=os.environ.get("BACKUP_EXPORT_CONFIG", DEFAULT_CONFIG))
+    ap.add_argument("--version", action="version", version=VERSION)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("validate-config", help="validate the configuration and exit")
+    r = sub.add_parser("run", help="generate and publish one export now")
+    g = r.add_mutually_exclusive_group(required=True)
+    g.add_argument("--source")
+    g.add_argument("--provider", choices=["postgresql_logical", "gitlab", "files"])
+    g.add_argument("--all", action="store_true")
+    rt = sub.add_parser("retention", help="apply the local retention policy")
+    rt.add_argument("--dry-run", action="store_true")
+    sub.add_parser("status", help="publish the sanitized status documents")
+    sub.add_parser("list", help="list published exports")
+    d = sub.add_parser("doctor", help="validate the security controls on this host")
+    d.add_argument("--user", default="backup-export")
+    d.add_argument("--no-sshd", action="store_true")
+    rs = sub.add_parser("render-systemd", help="write service and timer units (does not enable them)")
+    rs.add_argument("--output", default="/etc/systemd/system")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
+    cfg = load(a)
+    if a.cmd == "validate-config":
+        print(f"ok: server {cfg.server_id}, {len(cfg.postgresql)} PostgreSQL, {len(cfg.gitlab)} GitLab, {len(cfg.files)} file source(s)")
+        return 0
+    if a.cmd == "run":
+        ids = [a.source] if a.source else [x for x in cfg.source_ids() if a.all or _prov(cfg, x) == a.provider]
+        rc = 0
+        for sid in ids:
+            try:
+                print(run_source(cfg, sid))
+            except ExportError as e:
+                print(f"{sid}: {e.category}: {e}", file=sys.stderr)
+                rc = 75 if e.transient else 1
+            finally:
+                try:
+                    status.write(cfg)
+                except OSError as e:
+                    logging.warning("status not written: %s", e)
+        return rc
+    if a.cmd == "retention":
+        res = retention.apply(cfg, dry_run=a.dry_run)
+        n = retention.clean_staging(cfg, older_than_minutes=cfg.limits.max_execution_minutes * 2, locked=set()) if not a.dry_run else 0
+        print(json.dumps({**res, "cleaned_staging": n}, indent=1))
+        status.write(cfg) if not a.dry_run else None
+        return 0
+    if a.cmd == "status":
+        status.write(cfg)
+        return 0
+    if a.cmd == "list":
+        for e in retention.list_exports(cfg.export_dir):
+            print(f"{e.source_id}\t{e.export_id}\t{e.size}")
+        return 0
+    if a.cmd == "doctor":
+        res = doctor.run(cfg, a.user, check_sshd=not a.no_sshd)
+        for c in res:
+            print(f"[{'PASS' if c.ok else 'FAIL'}] {c.name}: {c.detail}" + ("" if c.evidence == "verified" else f" ({c.evidence})"))
+        return 0 if all(c.ok for c in res if c.evidence == "verified") else 1
+    if a.cmd == "render-systemd":
+        out = Path(a.output)
+        for name, text in systemd.render(cfg).items():
+            (out / name).write_text(text)
+            os.chmod(out / name, 0o644)
+            print(name)
+        return 0
+    return 2
+
+
+def _prov(cfg: config.Config, sid: str) -> str:
+    from bexport.runner import locate
+
+    return locate(cfg, sid)[0]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
