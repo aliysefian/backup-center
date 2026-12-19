@@ -158,3 +158,22 @@ describe("migration checklist", () => {
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 });
+
+describe("disabling the old way from the migration card", () => {
+  it("offers to disable a still-scheduled standard-SSH source, and to enable it again", async () => {
+    const { MigrationCard } = await import("@/pages/ExportServerPage");
+    const onLegacy = vi.fn();
+    const state: ExportMigration = { steps: [], security_complete: false, note: "n", legacy_sources: [{ source_id: "legacy-db", name: "legacy", enabled: true, schedule_enabled: true, health: "ok", health_checked_at: null }, { source_id: "old2", name: "old2", enabled: false, schedule_enabled: false, health: "ok", health_checked_at: null }] };
+    render(wrap(<MigrationCard serverId="prod1" state={state} canAdmin onAck={vi.fn()} onLegacy={onLegacy} />));
+    screen.getByRole("button", { name: "Disable the old way" }).click();
+    expect(onLegacy).toHaveBeenCalledWith("legacy-db", true);
+    screen.getByRole("button", { name: "Enable again" }).click();
+    expect(onLegacy).toHaveBeenCalledWith("old2", false);
+  });
+  it("viewers see no buttons", async () => {
+    const { MigrationCard } = await import("@/pages/ExportServerPage");
+    const state: ExportMigration = { steps: [], security_complete: false, note: "n", legacy_sources: [{ source_id: "a", name: "a", enabled: true, schedule_enabled: true, health: "ok", health_checked_at: null }] };
+    render(wrap(<MigrationCard serverId="prod1" state={state} canAdmin={false} onAck={vi.fn()} onLegacy={vi.fn()} />));
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

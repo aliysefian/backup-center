@@ -187,3 +187,6 @@ export const exportDiscoverSource = (id: string) => api.post<Job>(`/export/sourc
 export const exportImportSource = (id: string) => api.post<Job>(`/export/sources/${id}/import`);
 export const retryExport = (catalogId: string) => api.post<Job>(`/export/catalog/${catalogId}/retry`);
 export const setExportMigration = (id: string, body: { recovery_validated?: boolean; admin_approved?: boolean; legacy_credentials_revoked?: boolean }) => api.put<ExportMigration>(`/export/servers/${id}/migration`, body);
+export const disableLegacySource = (serverId: string, sourceId: string, disabled: boolean) => api.post<{ source_id: string; enabled: boolean; note: string }>(`/export/servers/${serverId}/legacy/${sourceId}/disable`, { disabled });
+export const retireExportServer = (id: string) => api.post<{ retired: boolean; disabled_sources: string[]; note: string }>(`/export/servers/${id}/retire`);
+export const deleteExportServer = (id: string) => api.delete<{ deleted: boolean; sources: string[]; note: string }>(`/export/servers/${id}`);

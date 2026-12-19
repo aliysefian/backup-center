@@ -101,6 +101,8 @@ On the snapshot page run **restore verification**. It restores each database int
 ## Step 10. Migrate off standard SSH
 If this host had a standard SSH source, open the server page → **Migration**. The checklist is computed where Backup Center can know (toolkit seen, first export imported, verified, old schedules disabled) and asks for your statement where it cannot (restore rehearsed, migration approved, **old SSH access revoked on the server**). It stays *not security-complete* until you revoke the old access yourself. See [section 14](READ_ONLY_EXPORT.md#14-migrating-from-standard-ssh).
 
+Use a **new id** for the read-only registration if the old one is taken (for example `prod1-ro`): the old way keeps working under its own id until you disable it (*Disable the old way* in the migration checklist). When you no longer need a registration: **Retire** keeps every imported backup; **Delete** removes the registration and frees the id, but is refused while a job runs or backups exist.
+
 ## What to check every day
 The three chips of each source say three different things: **SFTP** (what Backup Center observed), **exports on schedule / no new export / server reports a failure** (what the production server did) and **up to date / import lagging** (what was imported). A server Backup Center cannot reach is shown as *unknown*, never as failed.
 

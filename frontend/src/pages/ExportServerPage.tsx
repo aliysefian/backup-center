@@ -1,8 +1,8 @@
 import * as React from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, Search } from "lucide-react";
-import { createExportSources, exportDiscoverServer, exportTestConnection, setExportMigration, useExportMigration, useExportServer } from "@/api/queries";
+import { ArrowLeft, BookOpen, Search, Trash2 } from "lucide-react";
+import { createExportSources, deleteExportServer, disableLegacySource, exportDiscoverServer, retireExportServer, exportTestConnection, setExportMigration, useExportMigration, useExportServer } from "@/api/queries";
 import { useAuth } from "@/lib/auth";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,11 @@ export default function ExportServerPage() {
   const test = useMutation({ mutationFn: () => exportTestConnection(serverId!), onSuccess: refresh });
   const [pick, setPick] = React.useState<string[]>([]);
   const make = useMutation({ mutationFn: () => createExportSources(serverId!, pick), onSuccess: () => { setPick([]); refresh(); } });
+  const navigate = useNavigate();
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const retire = useMutation({ mutationFn: () => retireExportServer(serverId!), onSuccess: (r) => { setNotice(`Retired: ${r.disabled_sources.length} source(s) disabled, every imported backup kept. ${r.note}`); refresh(); } });
+  const remove = useMutation({ mutationFn: () => deleteExportServer(serverId!), onSuccess: (r) => { void qc.invalidateQueries({ queryKey: ["export-servers"] }); void qc.invalidateQueries({ queryKey: ["sources"] }); window.alert(r.note); navigate("/export"); } });
+  const legacy = useMutation({ mutationFn: (v: { id: string; disabled: boolean }) => disableLegacySource(serverId!, v.id, v.disabled), onSuccess: (r) => { setNotice(r.note); refresh(); void qc.invalidateQueries({ queryKey: ["sources"] }); } });
   const ack = useMutation({ mutationFn: (b: Parameters<typeof setExportMigration>[1]) => setExportMigration(serverId!, b), onSuccess: refresh });
   return (
     <div className="space-y-3">
@@ -42,9 +47,12 @@ export default function ExportServerPage() {
                 {can("operator") && <Button variant="outline" disabled={test.isPending} onClick={() => test.mutate()}>Test connection</Button>}
                 {can("operator") && <Button disabled={discover.isPending} onClick={() => discover.mutate()}><Search /> Discover exports now</Button>}
                 {can("admin") && <Button variant="outline" asChild><Link to={`/export/${s.id}/setup`}><BookOpen /> Setup instructions</Link></Button>}
+                {can("admin") && <Button variant="outline" disabled={retire.isPending} title="Stop using this server; every imported backup and the history are kept" onClick={() => { if (window.confirm("Retire this server? Its sources are disabled; imported backups and history are kept. Remove the key on the production server too.")) retire.mutate(); }}>Retire</Button>}
+                {can("admin") && <Button variant="outline" disabled={remove.isPending} title="Delete the registration (refused while a job runs or imported backups exist)" onClick={() => { if (window.confirm("Delete this registration, its import sources and its stored key? Nothing on the production server is changed.")) remove.mutate(); }}><Trash2 /> Delete</Button>}
               </>}
             />
-            {(discover.isError || test.isError || make.isError || ack.isError) && <ErrorPanel error={discover.error ?? test.error ?? make.error ?? ack.error} compact />}
+            {notice && <p role="status" className="rounded-md border bg-muted/30 p-2 text-xs">{notice}</p>}
+            {(discover.isError || test.isError || make.isError || ack.isError || retire.isError || remove.isError || legacy.isError) && <ErrorPanel error={discover.error ?? test.error ?? make.error ?? ack.error ?? retire.error ?? remove.error ?? legacy.error} compact />}
             <Card>
               <CardHeader><CardTitle>Connection and what the server reported</CardTitle></CardHeader>
               <CardContent className="grid gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2">
@@ -83,7 +91,7 @@ export default function ExportServerPage() {
                 {s.sources.length > 0 && <p className="text-[11px] text-muted-foreground">Latest sizes: {s.sources.map((x) => `${x.export_source_id} ${x.last_snapshot ? formatBytes(x.last_snapshot.size_bytes) : "—"}`).join(" · ")}</p>}
               </CardContent>
             </Card>
-            <MigrationCard serverId={s.id} state={mig.data} canAdmin={can("admin")} onAck={(b) => ack.mutate(b)} />
+            <MigrationCard serverId={s.id} state={mig.data} canAdmin={can("admin")} onAck={(b) => ack.mutate(b)} onLegacy={(id, disabled) => legacy.mutate({ id, disabled })} />
           </>
         )}
       </QueryState>
@@ -91,7 +99,7 @@ export default function ExportServerPage() {
   );
 }
 
-export function MigrationCard({ serverId, state, canAdmin, onAck }: { serverId: string; state: ReturnType<typeof useExportMigration>["data"]; canAdmin: boolean; onAck: (b: Parameters<typeof setExportMigration>[1]) => void }) {
+export function MigrationCard({ serverId, state, canAdmin, onAck, onLegacy }: { serverId: string; state: ReturnType<typeof useExportMigration>["data"]; canAdmin: boolean; onAck: (b: Parameters<typeof setExportMigration>[1]) => void; onLegacy?: (sourceId: string, disabled: boolean) => void }) {
   if (!state) return null;
   const ACK: Record<string, "recovery_validated" | "admin_approved" | "legacy_credentials_revoked"> = { recovery_validated: "recovery_validated", admin_approved: "admin_approved", legacy_credentials_revoked: "legacy_credentials_revoked" };
   return (
@@ -111,7 +119,7 @@ export function MigrationCard({ serverId, state, canAdmin, onAck }: { serverId: 
         {state.legacy_sources.length > 0 && (
           <div className="rounded border p-2">
             <p className="font-medium">Standard SSH sources on this host</p>
-            <ul className="list-disc pl-4">{state.legacy_sources.map((l) => <li key={l.source_id}><Link className="text-primary underline" to={`/sources/${l.source_id}/edit`}>{l.name}</Link> — {l.schedule_enabled ? <span className="text-warning">still scheduled</span> : "not scheduled"}</li>)}</ul>
+            <ul className="list-disc pl-4">{state.legacy_sources.map((l) => <li key={l.source_id}><Link className="text-primary underline" to={`/sources/${l.source_id}/edit`}>{l.name}</Link> — {l.schedule_enabled ? <span className="text-warning">still scheduled</span> : "not scheduled"}{canAdmin && onLegacy && <Button size="sm" variant="ghost" className="ml-2 h-6 text-[11px]" onClick={() => onLegacy(l.source_id, l.enabled)}>{l.enabled ? "Disable the old way" : "Enable again"}</Button>}</li>)}</ul>
           </div>
         )}
         <p className="text-[11px] text-muted-foreground">{state.note}</p>

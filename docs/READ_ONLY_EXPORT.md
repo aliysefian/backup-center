@@ -283,6 +283,13 @@ flowchart TD
 
 The server page tracks these steps and says who vouches for each: *computed by Backup Center* (toolkit seen, first export imported, verification, legacy schedules disabled) or *administrator statement* (recovery validated, migration approved, legacy credentials revoked). **Backup Center cannot revoke or check the old access and does not claim to**: the migration is shown as **not security-complete** until you confirm the revocation, and while standard-SSH sources of the same host still have a schedule. Avoid duplicate generation during the migration: keep the old schedule disabled once the first verified import exists. Do not delete the old source until you are satisfied: its snapshots and history stay.
 
+### Disabling the old way, retiring and deleting
+
+* **Disable the old way:** on the server page, *Migration → Standard SSH sources on this host → Disable the old way* stops the schedule and the runs of that source (admin; refused while one of its jobs is running). Its snapshots, history and offsite copies stay, and *Enable again* undoes it. This does **not** revoke the old SSH access on the production server: do that there and confirm it in the checklist.
+* **Retire** (server page): disables the connection source and every import source of the server and keeps all imported backups, the catalog and the history. Use it when you stop using the server but want its recovery points.
+* **Delete** (server page): removes the registration, its import sources, the catalog, the finished connection-test and discovery jobs and the stored private key, so the id can be used again. It is refused while a job is running (wait or open the active job), while a source belongs to a backup group, and **while imported backups exist** (they are real recovery points: retire instead). Nothing is changed on the production server: remove the key there (`sudo rm /etc/ssh/authorized_keys/backup-export`, or `./uninstall.sh`).
+* **"an Infrastructure server / a source with the id … already exists":** the id is taken, usually by the same host registered the old way or by an unfinished earlier setup. The message names what collides and suggests a free id (for example `prod1-ro`); the old registration keeps working under its own id.
+
 ## 15. Troubleshooting
 
 | Symptom | Likely cause | Action |

@@ -12,12 +12,25 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ...core.config import ID_RE, ExportImportConfig, SourceConfig, get_settings
 from ...core.db import get_session
-from ...models import ExportCatalog, ExportStatus, InfraServer, Job, Snapshot, Source
+from ...models import (
+    ACTIVE_STATES,
+    ApplicationExecution,
+    BackupGroupComponent,
+    ExportCatalog,
+    ExportStatus,
+    InfraServer,
+    Job,
+    JobEvent,
+    JobResource,
+    JobTransition,
+    Snapshot,
+    Source,
+)
 from ...providers.ssh.client import scan_host_key, write_known_hosts
 from ...schemas.api import JobOut
 from ...security import auth
@@ -25,7 +38,7 @@ from ...services import export as exportsvc
 from ...services import export_setup as setup
 from ...services import infrastructure as infra
 from ...services import jobs as jobsvc
-from ...services.sources import secret_dir, store_secrets, upsert_source
+from ...services.sources import delete_source_row, secret_dir, store_secrets, upsert_source
 
 router = APIRouter(prefix="/export", tags=["read-only export"])
 DB = Annotated[Session, Depends(get_session)]
@@ -169,8 +182,11 @@ def register_server(body: ServerIn, request: Request, s: DB, p: auth.Admin) -> d
     if not ID_RE.match(body.id):
         raise HTTPException(422, "id must match [a-z0-9][a-z0-9_-]*")
     hub_id = f"{body.id}-export"
-    if s.get(Source, hub_id) or s.get(InfraServer, body.id):
-        raise HTTPException(409, "a server or source with this id already exists")
+    clash = (f"an Infrastructure server with the id '{body.id}'" if s.get(InfraServer, body.id) else f"a source with the id '{hub_id}'" if s.get(Source, hub_id) else None)
+    if clash:
+        # typically the same host registered the old way, or an earlier setup that was never finished: say what collides and offer a free id
+        free = next((c for c in (f"{body.id}-ro", f"{body.id}-export", f"{body.id}-ro2") if not s.get(InfraServer, c) and not s.get(Source, f"{c}-export")), None)
+        raise HTTPException(409, f"{clash} already exists. Choose another id" + (f" (for example '{free}')" if free else "") + ", or retire/delete the existing one first. The old way keeps working under its own id.")
     st = get_settings()
     priv, pub, fp = setup.generate_keypair(body.id)  # one key pair per server, generated here and never shared
     sd = st.data_dir / "secrets" / hub_id  # not created until the configuration is known to be valid
@@ -446,3 +462,78 @@ def set_migration(server_id: str, body: MigrationIn, request: Request, s: DB, p:
     auth.audit(s, p.name, "export.migration", server_id, body.model_dump(exclude_none=True), auth.client_ip(request))
     s.flush()
     return migration_state(s, server_id)
+
+
+# ------------------------------------------------------------------------------------------------ disabling the old way, retiring and deleting
+class LegacyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    disabled: bool = True
+
+
+@router.post("/servers/{server_id}/legacy/{source_id}/disable")
+def disable_legacy(server_id: str, source_id: str, body: LegacyIn, request: Request, s: DB, p: auth.Admin) -> dict[str, Any]:
+    """Disables (or re-enables) a standard-SSH source of the SAME host: its schedule stops and it can no longer be run. History, snapshots and offsite copies are kept.
+    This does not revoke anything on the production server: remove the old key there yourself."""
+    srv, hub, hcfg = _hub(s, server_id)
+    src = s.get(Source, source_id)
+    if not src:
+        raise HTTPException(404, "source not found")
+    cfg = SourceConfig.from_stored(src.config)
+    if cfg.ssh.mode != "ssh" or cfg.ssh.host != hcfg.ssh.host:
+        raise HTTPException(409, "this is not a standard-SSH source of the same host")
+    if body.disabled and s.scalars(select(Job).where(Job.source_id == source_id, Job.state.in_(ACTIVE_STATES))).first() is not None:
+        raise HTTPException(409, "a job of this source is running: wait for it to finish or open the active job, then disable it")
+    cfg.enabled = not body.disabled
+    upsert_source(s, cfg, p.name)
+    auth.audit(s, p.name, "export.legacy.disable" if body.disabled else "export.legacy.enable", source_id, {"server": server_id}, auth.client_ip(request))
+    return {"source_id": source_id, "enabled": cfg.enabled, "note": "The old SSH access still works on the production server until you revoke it there."}
+
+
+def _import_sources(s: Session, server_id: str, hub: Source, hcfg: SourceConfig) -> list[Source]:
+    return [x for x, _ in _sources_of(s, server_id, hcfg.ssh.host)] if hub else []
+
+
+@router.post("/servers/{server_id}/retire")
+def retire_server(server_id: str, request: Request, s: DB, p: auth.Admin) -> dict[str, Any]:
+    """Stops using this server without losing anything: its connection source and import sources are disabled; every imported backup, the catalog and the history stay."""
+    srv, hub, hcfg = _hub(s, server_id)
+    mine = _import_sources(s, server_id, hub, hcfg)
+    if s.scalars(select(Job).where(Job.source_id.in_([hub.id, *[x.id for x in mine]]), Job.state.in_(ACTIVE_STATES))).first() is not None:
+        raise HTTPException(409, "a job is running: wait for it to finish or open the active job")
+    for x in (hub, *mine):
+        c = SourceConfig.from_stored(x.config)
+        c.enabled = False
+        upsert_source(s, c, p.name)
+    auth.audit(s, p.name, "export.server.retire", server_id, {"sources": [x.id for x in mine]}, auth.client_ip(request))
+    return {"retired": True, "disabled_sources": [hub.id, *[x.id for x in mine]], "note": "Remove the key on the production server too: sudo rm /etc/ssh/authorized_keys/backup-export (or ./uninstall.sh)."}
+
+
+@router.delete("/servers/{server_id}")
+def delete_server(server_id: str, request: Request, s: DB, p: auth.Admin) -> dict[str, Any]:
+    """Deletes the registration: connection source, import sources, catalog, stored key. Refused while a job runs, while a source belongs to a backup group,
+    and when imported backups exist (those are real recovery points: use *retire*, which keeps them). Nothing is ever changed on the production server."""
+    srv, hub, hcfg = _hub(s, server_id)
+    mine = _import_sources(s, server_id, hub, hcfg)
+    ids = [hub.id, *[x.id for x in mine]]
+    if s.scalars(select(Job).where(Job.source_id.in_(ids), Job.state.in_(ACTIVE_STATES))).first() is not None:
+        raise HTTPException(409, "a job is running: wait for it to finish or open the active job, then delete")
+    if s.scalar(select(BackupGroupComponent.id).where(BackupGroupComponent.source_id.in_(ids))):
+        raise HTTPException(409, "a source of this server is a component of a backup group: remove it from the group first")
+    kept = {i: n for i in ids if (n := s.scalar(select(func.count()).select_from(Snapshot).where(Snapshot.source_id == i)))}
+    if kept:
+        raise HTTPException(409, f"imported backups exist ({sum(kept.values())} snapshot(s) in {', '.join(kept)}) and they are kept: use Retire to stop using this server without losing them")
+    job_ids = list(s.scalars(select(Job.id).where(Job.source_id.in_(ids))))
+    if job_ids:
+        for model in (JobEvent, JobTransition, JobResource, ApplicationExecution):
+            s.execute(delete(model).where(model.job_id.in_(job_ids)))
+        s.execute(delete(Job).where(Job.id.in_(job_ids)))
+    s.execute(delete(ExportCatalog).where(ExportCatalog.source_id.in_(ids)))
+    s.execute(delete(ExportStatus).where(ExportStatus.source_id.in_(ids)))
+    for sid in ids:
+        delete_source_row(s, sid)
+    s.delete(srv)
+    st = get_settings()
+    for sid in ids:
+        shutil.rmtree(st.data_dir / "secrets" / sid, ignore_errors=True)  # the stored private key goes with it
+    auth.audit(s, p.name, "export.server.delete", server_id, {"sources": ids}, auth.client_ip(request))
+    return {"deleted": True, "sources": ids, "note": "Nothing was changed on the production server: remove the key there too (sudo rm /etc/ssh/authorized_keys/backup-export, or ./uninstall.sh)."}
