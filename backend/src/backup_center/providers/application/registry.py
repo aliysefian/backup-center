@@ -39,3 +39,7 @@ def _load_builtin() -> None:
         from .compose.provider import ComposeConfigProvider
 
         register("compose_config", ComposeConfigProvider)
+    if "export_import" not in _PROVIDERS:
+        from ..export.provider import ExportImportProvider
+
+        register("export_import", ExportImportProvider)

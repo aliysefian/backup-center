@@ -19,6 +19,12 @@ from . import snapshots as snapsvc
 RESTORE_KIND = "app_restore_test"
 
 
+def is_postgres_logical(app: object) -> bool:
+    """A PostgreSQL logical backup: either generated centrally over SSH, or imported from a Read-only Export of one (same artifacts, same restore verification)."""
+    t = getattr(app, "type", None)
+    return t == "postgresql_logical" or (t == "export_import" and getattr(app, "export_provider", None) == "postgresql_logical")
+
+
 def export_needs_ack(sensitive: set[str], resources: list[str]) -> bool:
     """True when an export selection includes secret-bearing files. An empty list or an empty entry means the whole snapshot."""
     if not sensitive:

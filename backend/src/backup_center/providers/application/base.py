@@ -116,6 +116,28 @@ class ApplicationBackupProvider(ABC):
     capabilities: ProviderCapabilities
     subdir = "app"  # directory inside the snapshot payload
     display_name = "Application"
+    # True for a provider that never runs anything on the production host (Read-only Backup Export): the runner then uses `fetch` instead of rsync,
+    # skips every remote probe and never removes remote data.
+    read_only = False
+
+    def subdir_for(self, ctx: ProviderContext) -> str:
+        return self.subdir
+
+    def select_work(self, ctx: ProviderContext) -> bool:
+        """Read-only providers: decide (and persist) what this execution imports. False = nothing to do (the job ends successfully without a snapshot)."""
+        return True
+
+    def fetch(self, ctx: ProviderContext, a: RemoteArtifact, dest: Path, on_progress: Any, bwlimit_kbps: int | None) -> None:
+        """Read-only providers: bring one published artifact to `dest` (a resumable, read-only transfer)."""
+        raise NotImplementedError
+
+    def snapshot_time(self, ctx: ProviderContext) -> Any:
+        """The time of the DATA when it differs from the job start (an imported export); None keeps the job start."""
+        return None
+
+    def failed(self, ctx: ProviderContext, e: BaseException, permanent: bool) -> None:
+        """Called once when an execution ends in failure (permanent) or is interrupted (not permanent)."""
+        return None
 
     def own_name(self, execution_id: str) -> str | None:
         """Name of this execution's own generation on the host (so a resumed run is not blocked by its own process)."""

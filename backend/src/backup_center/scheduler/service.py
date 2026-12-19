@@ -115,6 +115,9 @@ class Scheduler:
 
         with session_scope() as s:
             out["discoveries_started"] = infrasvc.enqueue_due_discoveries(s)
+            from ..services import export as exportsvc
+
+            out["export_imports_started"] = exportsvc.enqueue_pending_imports(s)
         out["group_runs_started"] = groupsvc.advance_all()  # Backup Groups: advance running runs, start scheduled ones
         return out
 

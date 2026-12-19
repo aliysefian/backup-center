@@ -67,6 +67,15 @@ def execute_application_backup(ctx: JobContext) -> str:
     runner = StageRunner(ctx, store, attempts=app.stage_retry_attempts, base_delay=app.stage_retry_base_seconds)
     run = Run(ctx=ctx, ssh=ssh, job_dir=job_dir, mirror_root=st.staging_dir / cfg.id / "_mirror", remote_dir=remote_dir, password=None)
     job_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if provider.read_only:
+        try:
+            if not provider.select_work(pctx):
+                ctx.log("INFO", "no completed export is waiting: nothing to import")
+                store.mark("completed")
+                return "COMPLETED"
+        except BaseException as e:
+            _on_failure(ctx, provider, pctx, store, e)
+            raise
     if not store.get()["info"].get("start_notified"):
         store.merge("info", start_notified=True)
         _notify(ctx, "app_backup_started", f"{provider.display_name} backup started", f"execution {execution_id}")
@@ -244,14 +253,15 @@ def _preflight(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provi
         ctx.log("INFO" if c.ok else "ERROR", f"preflight {c.name}: {c.detail}")
     if bad := local_blocking(local):
         raise PermanentFailure("; ".join(f"{c.name}: {c.detail}" for c in bad), "preflight_local")
-    try:
-        pctx.ssh.check_connection()
-    except CommandError as e:
-        kind = ssh_failure_kind(str(e))
-        if kind == "network" or e.transient:
-            raise TransientStageError(f"production server unreachable: {e}") from e
-        raise PermanentFailure(str(e), "ssh_" + kind) from e
-    _check_server_load(ctx, pctx, resuming)
+    if not provider.read_only:  # a read-only provider checks its own SFTP connection: there is no command channel to probe
+        try:
+            pctx.ssh.check_connection()
+        except CommandError as e:
+            kind = ssh_failure_kind(str(e))
+            if kind == "network" or e.transient:
+                raise TransientStageError(f"production server unreachable: {e}") from e
+            raise PermanentFailure(str(e), "ssh_" + kind) from e
+        _check_server_load(ctx, pctx, resuming)
     checks = provider.preflight(pctx.ssh, ctx.cfg, ctx.settings, own_name=provider.own_name(pctx.execution_id), resuming=resuming)
     for c in checks:
         ctx.log("INFO" if c.ok else ("ERROR" if c.severity == "error" else "WARNING"), f"preflight {c.name}: {c.detail}")
@@ -309,7 +319,7 @@ def _record_failed(store: ExecutionStore, name: str, stage: str, reason: str) ->
 
 
 def _transfer(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, store: ExecutionStore, arts: list[RemoteArtifact]) -> dict[str, Any]:
-    dest = pctx.job_dir / provider.subdir
+    dest = pctx.job_dir / provider.subdir_for(pctx)
     dest.mkdir(parents=True, exist_ok=True)
     done: dict[str, Any] = dict((store.stage("transfer").get("detail") or {}).get("files") or {})
     app = pctx.app
@@ -330,8 +340,11 @@ def _transfer(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provid
             ctx.progress(kind, rname, min(done_b, a.size), a.size, speed)
 
         # a partial file from an interrupted attempt is continued by rsync (--partial-dir inside dest), not restarted
-        rsync.pull_files(pctx.cfg.ssh, a.remote_dir, [a.remote_name], dest, should_cancel=ctx.should_cancel, on_progress=prog, total=a.size, timeout=app.transfer_timeout_seconds, bwlimit_kbps=_bwlimit(ctx))
-        if a.remote_name != a.name:
+        if provider.read_only:
+            provider.fetch(pctx, a, dest, prog, _bwlimit(ctx))
+        else:
+            rsync.pull_files(pctx.cfg.ssh, a.remote_dir, [a.remote_name], dest, should_cancel=ctx.should_cancel, on_progress=prog, total=a.size, timeout=app.transfer_timeout_seconds, bwlimit_kbps=_bwlimit(ctx))
+        if a.remote_name != a.name and not provider.read_only:
             (dest / a.remote_name).replace(local)
         if not local.is_file() or local.stat().st_size != a.size:
             raise ChecksumMismatch(f"{a.name}: size after transfer differs from the source ({local.stat().st_size if local.exists() else 'missing'} vs {a.size})")
@@ -360,7 +373,7 @@ def _transfer(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provid
 
 
 def _verify(ctx: JobContext, provider: ApplicationBackupProvider, pctx: ProviderContext, store: ExecutionStore, arts: list[RemoteArtifact]) -> dict[str, Any]:
-    local = {a.name: pctx.job_dir / provider.subdir / a.name for a in arts}
+    local = {a.name: pctx.job_dir / provider.subdir_for(pctx) / a.name for a in arts}
     rep = provider.verify(pctx, local)
     for c in rep.checks:
         ctx.log("INFO" if c["ok"] else "WARNING", f"verify {c['name']}: {c.get('detail', '')}")
@@ -401,8 +414,8 @@ def _verify(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Provider
         ctx.warn(f"archive has no member for component(s): {', '.join(rep.facts['missing_components'])}")
     files = []
     for a in arts:
-        sha = sha256_file(pctx.job_dir / provider.subdir / a.name)
-        files.append({"path": f"{provider.subdir}/{a.name}", "resource": provider.resource_for(a)[1], "size_bytes": a.size, "source_sha256": a.sha256, "destination_sha256": sha, "verified": sha == a.sha256, "unstable": False})
+        sha = sha256_file(pctx.job_dir / provider.subdir_for(pctx) / a.name)
+        files.append({"path": f"{provider.subdir_for(pctx)}/{a.name}", "resource": provider.resource_for(a)[1], "size_bytes": a.size, "source_sha256": a.sha256, "destination_sha256": sha, "verified": sha == a.sha256, "unstable": False})
     store.merge("info", files=files, verification={"facts": {k: v for k, v in rep.facts.items() if k != "per_artifact"} | {"per_artifact": rep.facts.get("per_artifact", {})}, "checks": rep.checks})
     return {"checks": len(rep.checks), "facts": {k: v for k, v in rep.facts.items() if k not in ("backup_information", "per_artifact")}}
 
@@ -418,6 +431,7 @@ def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageR
     guarantee = desc.get("guarantee") or (GUARANTEE_QUIESCED if quiesced else GUARANTEE_NATIVE)
     partial = provider.partial_message(pctx)
     run.guarantees = guarantee
+    run.snapshot_time = provider.snapshot_time(pctx)
     run.consistency_label = desc["consistency_class"].lower()
     run.consistency_class = desc["consistency_class"]
     run.verification_class = desc.get("verification_class") or (VerificationClass.STRUCTURE_VERIFIED.value if run.files and all(f["verified"] for f in run.files) else VerificationClass.CHECKSUM_VERIFIED.value)
@@ -430,7 +444,7 @@ def _commit(ctx: JobContext, provider: ApplicationBackupProvider, runner: StageR
         "execution_id": pctx.execution_id,
         "application": app_block,
         "consistency": {"class": desc["consistency_class"], "atomic_snapshot": desc["atomic_snapshot"], "guarantee": guarantee, **desc.get("consistency_extra", {})},
-        "artifacts": [{"name": a.name, "path": f"{provider.subdir}/{a.name}", "kind": a.kind, "size": a.size, "sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))} for a in arts],
+        "artifacts": [{"name": a.name, "path": f"{provider.subdir_for(pctx)}/{a.name}", "kind": a.kind, "size": a.size, "sha256": a.sha256, "sensitive": bool(a.meta.get("sensitive"))} for a in arts],
         "external_dependencies": desc["external_dependencies"],
         "recovery_requirements": desc["recovery_requirements"],
         "remote_generation_runs": int(store.get()["remote"].get("generation_runs", 1)),
@@ -484,6 +498,10 @@ def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Prov
         provider.cleanup(pctx, committed=False)
     except Exception as ce:  # noqa: BLE001
         ctx.log("WARNING", f"cleanup after failure incomplete: {type(ce).__name__}: {ce}")
+    try:
+        provider.failed(pctx, e, not resumable)
+    except Exception as fe:  # noqa: BLE001
+        ctx.log("WARNING", f"failure bookkeeping incomplete: {type(fe).__name__}")
     if resumable:
         return
     store.mark("cancelled" if cancelled else "failed")
@@ -492,7 +510,13 @@ def _on_failure(ctx: JobContext, provider: ApplicationBackupProvider, pctx: Prov
             "remote_state_unknown": ("app_remote_state_unknown", f"{provider.display_name} backup state unknown"), "gitlab_backup_failed": ("app_generation_failed", "GitLab native backup failed"),
             "pg_dump_failed": ("app_generation_failed", "PostgreSQL logical backup failed"), "partial_backup": ("pg_backup_partial", "Backup only partially completed"),
             "pg_auth_failed": ("pg_auth_failed", "PostgreSQL authentication failed"), "pg_insufficient_permissions": ("pg_insufficient_permissions", "PostgreSQL backup permissions are insufficient"),
+            "ssh_hostkey": ("export_hostkey_mismatch", "SSH host key of the production server changed"), "export_expired": ("export_expired", "Export expired before it was imported"),
+            "export_changed": ("export_import_failed", "A published export changed after it was published"), "export_manifest": ("export_import_failed", "Export manifest rejected"),
+            "checksum_mismatch": ("export_checksum_mismatch", "Export checksum mismatch"), "export_missing": ("export_artifact_missing", "Export artifact missing"),
+            "ssh_auth": ("export_sftp_failed", "The production server rejected the export key"),
         }.get(e.code)
+        if specific and specific[0].startswith("export_") and not provider.read_only:
+            specific = None  # these codes also occur in the classic channel; only an export import uses the export events
         if specific:
             _notify(ctx, specific[0], specific[1], str(e))
             e.notified = True  # type: ignore[attr-defined]  # the worker then skips its generic backup_failed notification
