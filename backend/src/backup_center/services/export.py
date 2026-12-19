@@ -210,6 +210,32 @@ def enqueue_pending_imports(s: Session) -> list[str]:
     return started
 
 
+def enqueue_due_discoveries(s: Session, now: datetime | None = None) -> list[str]:
+    """Scheduler tick: look for newly published exports at each source's discovery interval (a read-only SFTP listing; nothing is generated or changed on the host).
+    A failed look also counts, so an unreachable server is retried at the interval, not on every tick."""
+    from . import jobs as jobsvc
+
+    now = now or utcnow()
+    out: list[str] = []
+    for src in s.scalars(select(Source).where(Source.enabled.is_(True))).all():
+        raw = (src.config or {}).get("application")
+        if not isinstance(raw, dict) or raw.get("type") != "export_import" or not raw.get("export_source_id"):
+            continue
+        interval = timedelta(minutes=int(raw.get("discovery_interval_minutes") or 30))
+        st = s.get(ExportStatus, src.id)
+        last = st.last_connect_at if st else None
+        if last is not None and (now - (last.replace(tzinfo=UTC) if last.tzinfo is None else last)) < interval:
+            continue
+        if s.scalars(select(Job).where(Job.source_id == src.id, Job.state.in_(ACTIVE_STATES))).first() is not None:
+            continue  # an import or a discovery is already looking
+        try:
+            jobsvc.enqueue(s, src.id, kind="export_discovery", trigger="scheduled", params={}, requested_by="scheduler")
+            out.append(src.id)
+        except jobsvc.ActiveJobExists:
+            continue
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ evaluation
 @dataclass
 class Evaluation:

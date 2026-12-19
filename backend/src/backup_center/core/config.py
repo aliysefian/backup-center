@@ -670,6 +670,7 @@ class ExportImportConfig(ApplicationBase):
     export_provider: Literal["postgresql_logical", "gitlab", "files"] | None = None
     server_id: str | None = None  # the production server_id the exports must carry (a mismatch is refused)
     expected_interval_hours: int = Field(default=24, ge=1, le=24 * 90)  # when no schedule is published
+    discovery_interval_minutes: int = Field(default=30, ge=5, le=1440)  # how often the scheduler looks for newly published exports (a read-only SFTP listing)
     max_manifest_bytes: int = Field(default=1 << 20, ge=1024, le=16 << 20)
     max_artifact_bytes: int = Field(default=2 << 40, ge=1 << 20, le=64 << 40)
     max_exports_listed: int = Field(default=500, ge=10, le=5000)

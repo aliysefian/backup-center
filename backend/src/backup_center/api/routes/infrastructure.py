@@ -105,6 +105,9 @@ def patch_server(server_id: str, body: ServerPatch, request: Request, s: DB, p: 
 def discover(server_id: str, request: Request, s: DB, p: auth.Operator) -> Job:
     """Start read-only Docker discovery (a worker job on the connection source; it may run while a backup of that source runs)."""
     row = _server(s, server_id)
+    conn = s.get(Source, row.connection_source_id)
+    if conn is not None and (conn.config or {}).get("ssh", {}).get("mode", "ssh") != "ssh":
+        raise HTTPException(409, "this server uses Read-only Backup Export: Docker discovery needs remote commands and is not available; use /export/servers/{id}/discover")
     try:
         job = jobsvc.enqueue(s, row.connection_source_id, kind="infra_discovery", trigger="api", params={"server_id": server_id}, requested_by=p.name)
     except jobsvc.ActiveJobExists as e:
