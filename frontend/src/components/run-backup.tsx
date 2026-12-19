@@ -12,6 +12,8 @@ export interface RunnableSource {
   id: string;
   name: string;
   enabled?: boolean;
+  /** a read-only export source never runs a backup on the production server: its job is an import, started from its own page */
+  read_only_export?: boolean;
 }
 
 /** The single primary action: Run Backup. One source -> plain button; several -> split dropdown source picker. */
@@ -29,7 +31,7 @@ export function RunBackupButton({ sources, disabled }: { sources: RunnableSource
     },
     onError: (e) => toast({ variant: "error", title: "Could not start backup", description: e instanceof ApiError ? `${e.message}${e.correlationId ? ` (ref ${e.correlationId})` : ""}` : String(e) }),
   });
-  const list = sources.filter((s) => s.enabled !== false);
+  const list = sources.filter((s) => s.enabled !== false && !s.read_only_export);
   const allowed = can("operator");
   const off = disabled || !allowed || list.length === 0 || m.isPending;
   const title = !allowed ? "Requires operator role" : list.length === 0 ? "No enabled sources" : undefined;

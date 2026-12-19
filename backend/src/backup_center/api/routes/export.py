@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -227,11 +226,12 @@ def get_setup(server_id: str, s: DB, p: auth.Admin) -> dict[str, Any]:
     return {"public_key": pub, "key_fingerprint": fp, "authorized_keys_line": setup.authorized_keys_line(pub), "steps": setup.install_steps(server_id, cfg.ssh.host, pub, fp), "host_key_approved": Path(cfg.ssh.known_hosts_path).is_file()}
 
 
-@router.post("/servers/{server_id}/config-template", response_class=PlainTextResponse)
-def config_template(server_id: str, body: ConfigIn, s: DB, p: auth.Admin) -> str:
+@router.post("/servers/{server_id}/config-template")
+def config_template(server_id: str, body: ConfigIn, s: DB, p: auth.Admin) -> dict[str, str]:
+    """A PROPOSED /etc/backup-export/config.yaml for the administrator to review and install by hand. Nothing is sent to the server."""
     srv, src, cfg = _hub(s, server_id)
     try:
-        return setup.render_config(_app(cfg).server_id or server_id, postgresql=body.postgresql, gitlab=body.gitlab, files=body.files)
+        return {"yaml": setup.render_config(_app(cfg).server_id or server_id, postgresql=body.postgresql, gitlab=body.gitlab, files=body.files)}
     except setup.SetupError as e:
         raise HTTPException(422, str(e)) from e
 

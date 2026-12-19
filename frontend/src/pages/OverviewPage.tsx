@@ -231,7 +231,7 @@ export default function OverviewPage() {
       <PageHeader
         title="Overview"
         description="Is production protected and actually recoverable?"
-        actions={<RunBackupButton sources={q.data?.sources.map((s) => ({ id: s.id, name: s.name })) ?? []} disabled={!q.data || !can("operator")} />}
+        actions={<RunBackupButton sources={q.data?.sources.map((s) => ({ id: s.id, name: s.name, read_only_export: s.read_only_export })) ?? []} disabled={!q.data || !can("operator")} />}
       />
       <QueryState q={q} skeleton={<Loading />}>
         {(d) => (

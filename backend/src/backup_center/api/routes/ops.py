@@ -118,7 +118,7 @@ def dashboard(s: DB, p: auth.Viewer) -> dict:
         else:
             protection = "protected"
         out_sources.append({
-            "id": src.id, "name": src.name, "protection": protection, "last_verified_at": last.created_at if last else None,
+            "id": src.id, "name": src.name, "read_only_export": cfg.ssh.mode != "ssh", "protection": protection, "last_verified_at": last.created_at if last else None,
             "last_verified_age_seconds": age, "last_snapshot_id": last.id if last else None, "restore_test_status": recoverable or "not_tested",
             "next_run_at": src.next_run_at if cfg.schedule.enabled else None, "health": src.health, "failing": failing,
             "last_failure": {"job_id": last_failure.id, "at": last_failure.finished_at, "error": last_failure.error} if last_failure else None,

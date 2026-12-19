@@ -18,6 +18,7 @@ import { ErrorPanel } from "@/components/error-panel";
 import { Pill } from "@/components/status";
 import { cn } from "@/lib/utils";
 import { HostKeyDiscovery } from "./HostKeyDiscovery";
+import { StandardSshWarning } from "@/features/export/StandardSshWarning";
 import { ConnectionTest } from "./ConnectionTest";
 import { STEPS, backendPathToField, buildSourceIn, defaultValues, fromSource, listTimezones, makeSourceSchema, newDatabase, newDirectory, stepOfField, type SourceFormValues } from "./schema";
 
@@ -180,6 +181,7 @@ export function SourceWizard({ source }: { source?: Source }) {
                 <Field label="Display name" htmlFor="name" required error={err("name")}>
                   <Input id="name" aria-invalid={!!err("name")} {...register("name")} />
                 </Field>
+                <div className="sm:col-span-2"><StandardSshWarning compact /></div>
                 <Field label="SSH host" htmlFor="ssh-host" required error={err("ssh.host")}>
                   <Input id="ssh-host" placeholder="203.0.113.10 or server.example.com" aria-invalid={!!err("ssh.host")} {...register("ssh.host")} />
                 </Field>

@@ -318,7 +318,16 @@ export interface ComposeConfigApp {
   stage_retry_base_seconds: number;
   remove_remote_artifact: boolean;
 }
-export type ApplicationConfig = GitLabConfig | PostgresLogicalConfig | ComposeConfigApp;
+export interface ExportImportApp {
+  type: "export_import";
+  export_source_id: string | null;
+  export_provider: "postgresql_logical" | "gitlab" | "files" | null;
+  server_id: string | null;
+  expected_interval_hours: number;
+  discovery_interval_minutes: number;
+  import_policy: "all_missing" | "latest_only";
+}
+export type ApplicationConfig = GitLabConfig | PostgresLogicalConfig | ComposeConfigApp | ExportImportApp;
 export interface SourceConfig {
   id: string;
   name: string;
@@ -332,6 +341,7 @@ export interface SourceConfig {
     strict_host_key_checking: boolean;
     connect_timeout: number;
     remote_tmp_dir: string;
+    mode?: "ssh" | "read_only_export";
   };
   postgresql: PostgresConfig | null;
   directories: DirectoryConfig[];
@@ -377,6 +387,7 @@ export type Protection = "protected" | "unproven" | "at_risk" | "unprotected";
 export interface DashboardSource {
   id: string;
   name: string;
+  read_only_export?: boolean;
   protection: Protection;
   last_verified_at: string | null;
   last_verified_age_seconds: number | null;
@@ -942,5 +953,101 @@ export interface GroupOverview {
   last_successful_run_at: string | null;
   last_run: GroupRun | null;
   recovery_readiness: "ready" | "ready_with_gaps" | "not_ready";
+  note: string;
+}
+
+// ---------------------------------------------------------------------------------------------- Read-only Backup Export
+export type ExportGeneration = "ok" | "overdue" | "failed_reported" | "unknown";
+export type ExportImporting = "ok" | "lagging" | "failing" | "idle";
+export type ExportConnection = "ok" | "failing" | "hostkey_mismatch" | "never";
+export interface ExportEvaluation {
+  generation: ExportGeneration;
+  importing: ExportImporting;
+  connection: ExportConnection;
+  last_export_at: string | null;
+  last_imported_export_at: string | null;
+  pending: number;
+  failed: number;
+  expected_interval_hours: number;
+  reported_last_success: string | null;
+  reported_failure: string | null;
+  status_age_seconds: number | null;
+}
+export interface ExportSourceSummary {
+  source_id: string;
+  name: string;
+  enabled: boolean;
+  export_source_id: string | null;
+  provider: string | null;
+  evaluation: ExportEvaluation;
+  latest_export: { export_id: string; completed_at: string; size_bytes: number; state: string } | null;
+  last_snapshot: { id: string; created_at: string; size_bytes: number; consistency_class: ConsistencyClass; verification_class: VerificationClass } | null;
+  last_job: { id: string; state: string; created_at: string } | null;
+}
+export interface ExportCoverageRow {
+  export_source_id: string;
+  provider: string | null;
+  reported_enabled: boolean | null;
+  status: "confirmed" | "stale" | "unknown" | "failing" | "not_imported_yet" | "configured_not_imported";
+  source_id: string | null;
+}
+export interface ExportServer {
+  id: string;
+  name: string;
+  connection_mode: "READ_ONLY_EXPORT";
+  connection_source_id: string;
+  host: string;
+  port: number;
+  username: string;
+  production_server_id: string | null;
+  discovery_interval_minutes: number;
+  host_key_approved: boolean;
+  key_fingerprint: string | null;
+  connection: { last_connect_at: string | null; last_connect_ok: boolean | null; error: string | null; host_key_state: "unknown" | "ok" | "mismatch" };
+  reported: { status_fetched_at: string | null; status_generated_at: string | null; note: string };
+  sources: ExportSourceSummary[];
+  inventory?: { sources?: { id: string; provider: string; enabled: boolean; available_exports: number; latest_export_id: string | null; retention?: { minimum_age_hours: number; keep_last_successful: number } }[]; toolkit_version?: string };
+  schedules?: { sources?: { id: string; on_calendar: string; expected_interval_hours: number }[] };
+  health?: { sources?: { id: string; last_status: string | null; last_success: string | null; last_failure_category: string | null; last_failure_at: string | null }[]; storage?: { export_free_percent: number | null; storage_pressure: boolean } };
+  unimported_sources?: { id: string; provider: string }[];
+  coverage?: { sources: ExportCoverageRow[]; infrastructure: "unknown"; note: string };
+}
+export interface ExportCatalogRow {
+  id: string;
+  export_id: string;
+  state: "discovered" | "importing" | "imported" | "failed" | "expired" | "rejected" | "skipped";
+  completed_at: string;
+  size_bytes: number;
+  artifacts: number;
+  snapshot_id: string | null;
+  imported_at: string | null;
+  attempts: number;
+  error_code: string | null;
+  error: string | null;
+  job_id: string | null;
+}
+export interface ExportSourceDetail extends ExportSourceSummary {
+  catalog: ExportCatalogRow[];
+  transfer_history: { id: string; kind: string; state: string; trigger: string; created_at: string; finished_at: string | null; bytes_done: number; error: Record<string, unknown> | null }[];
+  snapshots: { id: string; created_at: string; size_bytes: number; consistency_class: ConsistencyClass; verification_class: VerificationClass; status: string; restore_test: string | null }[];
+  producer_report: { id: string; last_status: string | null; last_success: string | null; last_failure_category: string | null } | null;
+  producer_schedule: { id: string; on_calendar: string; expected_interval_hours: number } | null;
+  note: string;
+}
+export interface ExportSetup {
+  public_key: string;
+  key_fingerprint: string;
+  authorized_keys_line: string;
+  steps: { title: string; commands: string[]; note?: string }[];
+  host_key_approved: boolean;
+}
+export interface ExportRegistered extends ExportSetup {
+  server_id: string;
+  connection_source_id: string;
+}
+export interface ExportMigration {
+  steps: { key: string; label: string; done: boolean; verified_by: string }[];
+  legacy_sources: { source_id: string; name: string; enabled: boolean; schedule_enabled: boolean; health: string; health_checked_at: string | null }[];
+  security_complete: boolean;
   note: string;
 }

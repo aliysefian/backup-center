@@ -4,6 +4,7 @@ import type {
   AppSettings, AuditEntry, Compare, Dashboard, FileListing, Incident, ObjectivesHistory, SourceSetup, StorageHealth, SnapshotInventory, Integrity, Job, JobDetail, JobLog, Manifest, Notifications, Page,
   RecoveryRequest, RecoveryValidation, RetentionPreview, ScheduleRow, Snapshot, Source, SourceIn, Storage, User, HostKey, ScheduleConfig,
   AppOverviewItem, ExecutionDetail, Readiness, InfraServer, InfraTree, InfraCoverage, InfraSummary, InfraRun, PgInstanceDetail, GroupOverview, GroupRun, ServerPolicy,
+  ExportServer, ExportSetup, ExportRegistered, ExportSourceDetail, ExportMigration,
 } from "./types";
 import { ACTIVE_STATES } from "./types";
 
@@ -168,3 +169,21 @@ export const saveGroup = (id: string | null, b: Record<string, unknown>) => (id 
 export const deleteGroup = (id: string) => api.delete<void>(`/groups/${id}`);
 export const runGroup = (id: string) => api.post<GroupRun>(`/groups/${id}/run`);
 export const retryGroupRun = (id: string, runId: string) => api.post<GroupRun>(`/groups/${id}/runs/${runId}/retry`);
+
+// ---------------------------------------------------------------------------------------------- Read-only Backup Export
+export const useExportServers = () => useQuery({ queryKey: ["export-servers"], queryFn: () => api.get<{ items: ExportServer[]; security_note: string }>("/export/servers"), refetchInterval: 20000 });
+export const useExportServer = (id: string | undefined) => useQuery({ queryKey: ["export-server", id], queryFn: () => api.get<ExportServer>(`/export/servers/${id}`), enabled: !!id, refetchInterval: 20000 });
+export const useExportSetup = (id: string | undefined, enabled = true) => useQuery({ queryKey: ["export-setup", id], queryFn: () => api.get<ExportSetup>(`/export/servers/${id}/setup`), enabled: !!id && enabled });
+export const useExportSource = (id: string | undefined) => useQuery({ queryKey: ["export-source", id], queryFn: () => api.get<ExportSourceDetail>(`/export/sources/${id}`), enabled: !!id, refetchInterval: 15000 });
+export const useExportMigration = (id: string | undefined) => useQuery({ queryKey: ["export-migration", id], queryFn: () => api.get<ExportMigration>(`/export/servers/${id}/migration`), enabled: !!id });
+export const registerExportServer = (body: { id: string; name: string; host: string; port: number; username: string; production_server_id?: string; discovery_interval_minutes?: number; allowed_from?: string }) => api.post<ExportRegistered>("/export/servers", body);
+export const scanExportHostKey = (id: string) => api.post<{ keys: { type: string; fingerprint: string }[]; approved: boolean; how_to_verify: string }>(`/export/servers/${id}/hostkey/scan`);
+export const approveExportHostKey = (id: string, fingerprint: string, replace = false) => api.post<{ approved: boolean }>(`/export/servers/${id}/hostkey/approve`, { fingerprint, replace });
+export const exportConfigTemplate = (id: string, body: { postgresql: Record<string, unknown>[]; gitlab: Record<string, unknown>[]; files: Record<string, unknown>[] }) => api.post<{ yaml: string }>(`/export/servers/${id}/config-template`, body);
+export const exportTestConnection = (id: string) => api.post<Job>(`/export/servers/${id}/test`);
+export const exportDiscoverServer = (id: string) => api.post<Job>(`/export/servers/${id}/discover`);
+export const createExportSources = (id: string, ids: string[]) => api.post<{ created: string[]; already_existed: string[] }>(`/export/servers/${id}/sources`, { export_source_ids: ids });
+export const exportDiscoverSource = (id: string) => api.post<Job>(`/export/sources/${id}/discover`);
+export const exportImportSource = (id: string) => api.post<Job>(`/export/sources/${id}/import`);
+export const retryExport = (catalogId: string) => api.post<Job>(`/export/catalog/${catalogId}/retry`);
+export const setExportMigration = (id: string, body: { recovery_validated?: boolean; admin_approved?: boolean; legacy_credentials_revoked?: boolean }) => api.put<ExportMigration>(`/export/servers/${id}/migration`, body);

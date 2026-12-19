@@ -87,9 +87,10 @@ def test_proposed_configuration_is_valid_for_the_real_toolkit_and_refuses_unsafe
             "gitlab": [{"id": "gitlab", "project": "gitlab", "service": "gitlab"}], "files": [{"id": "media", "path": "/opt/sport/media"}]}  # fmt: skip
     r = client.post(f"{API}/servers/prod1/config-template", json=body, headers=h)
     assert r.status_code == 200
-    cfg = bxconfig.parse(yaml.safe_load(r.text))  # the real production-side parser accepts it
+    text = r.json()["yaml"]
+    cfg = bxconfig.parse(yaml.safe_load(text))  # the real production-side parser accepts it
     assert cfg.server_id == "prod-1" and [p.id for p in cfg.postgresql] == ["sport-db", "standalone-db"] and cfg.postgresql[0].databases == ["sport"]
-    assert "password" not in r.text.lower().replace("passwords", "") or "credentials" in r.text
+    assert "password:" not in text.lower()  # credentials are only referenced by file name
     assert cfg.gitlab[0].enabled is False  # GitLab needs a deliberate review before it is switched on
     for bad in ({"files": [{"id": "x", "path": "/etc/shadow"}]}, {"files": [{"id": "x", "path": "/opt/../etc"}]}, {"files": [{"id": "x", "path": "/var"}]}, {"files": [{"id": "x", "path": "/run/docker.sock"}]},
                 {"postgresql": [{"id": "p", "project": "a", "service": "b", "databases": []}]}, {"postgresql": [{"id": "BAD ID", "project": "a", "service": "b", "databases": ["x"]}]},

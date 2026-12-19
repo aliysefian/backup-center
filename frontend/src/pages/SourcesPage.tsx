@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Boxes, ClipboardCheck, Pencil, Play, Plus, PlugZap, Server, Trash2 } from "lucide-react";
+import { Boxes, ClipboardCheck, Download, Pencil, Play, Plus, PlugZap, Server, Trash2 } from "lucide-react";
 import { deleteSource, runBackup, testSource, useSources } from "@/api/queries";
 import type { Source } from "@/api/types";
 import { useAuth } from "@/lib/auth";
@@ -119,14 +119,16 @@ export default function SourcesPage() {
                         <TableCell>{sch.enabled && s.enabled ? <span>{sch.times.join(", ")} <span className="text-muted-foreground">{sch.timezone}</span></span> : <span className="text-muted-foreground">manual only</span>}</TableCell>
                         <TableCell><Time value={s.enabled && sch.enabled ? s.next_run_at : null} tz={sch.timezone} /></TableCell>
                         <TableCell><Time value={s.last_verified_at} /></TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">{s.config.application ? <Pill tone="info">{({ gitlab: "GitLab", postgresql_logical: "PostgreSQL logical", compose_config: "Compose configuration" } as Record<string, string>)[s.config.application.type] ?? s.config.application.type}</Pill> : <>{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</>}</TableCell>
+                        <TableCell className="whitespace-nowrap text-xs">{s.config.application ? <Pill tone="info">{({ gitlab: "GitLab", postgresql_logical: "PostgreSQL logical", compose_config: "Compose configuration", export_import: "Read-only export" } as Record<string, string>)[s.config.application.type] ?? s.config.application.type}</Pill> : <>{s.config.postgresql ? s.config.postgresql.databases.filter((d) => d.enabled).length : 0} DB · {s.config.directories.length} dir</>}</TableCell>
                         <TableCell><SecretChips s={s} /></TableCell>
                         <TableCell>
                           <div className="flex justify-end gap-1">
-                            <Button size="icon" variant="ghost" aria-label={`Run backup for ${s.name}`} title={isOp ? "Run backup" : "Requires operator role"} disabled={!isOp || !s.enabled || run.isPending} onClick={() => run.mutate(s.id)}><Play /></Button>
+                            {s.config.ssh.mode === "read_only_export"
+                              ? <Button size="icon" variant="ghost" aria-label={`Import available exports for ${s.name}`} title={isOp ? "Import available exports (the production server makes its own backups)" : "Requires operator role"} disabled={!isOp || !s.enabled || run.isPending} onClick={() => navigate(`/export/sources/${s.id}`)}><Download /></Button>
+                              : <Button size="icon" variant="ghost" aria-label={`Run backup for ${s.name}`} title={isOp ? "Run backup" : "Requires operator role"} disabled={!isOp || !s.enabled || run.isPending} onClick={() => run.mutate(s.id)}><Play /></Button>}
                             <Button size="icon" variant="ghost" aria-label={`Test connection for ${s.name}`} title={isOp ? "Test connection" : "Requires operator role"} disabled={!isOp || test.isPending} onClick={() => test.mutate(s.id)}><PlugZap /></Button>
                             <Button size="icon" variant="ghost" aria-label={`Setup check for ${s.name}`} title="Preview coverage and review setup" onClick={() => setSetupFor(s)}><ClipboardCheck /></Button>
-                            <Button size="icon" variant="ghost" aria-label={`Edit ${s.name}`} title={isAdmin ? "Edit" : "Requires admin role"} disabled={!isAdmin} onClick={() => navigate(`/sources/${s.id}/edit`)}><Pencil /></Button>
+                            <Button size="icon" variant="ghost" aria-label={`Edit ${s.name}`} title={isAdmin ? "Edit" : "Requires admin role"} disabled={!isAdmin} onClick={() => navigate(s.config.ssh.mode === "read_only_export" ? `/export/sources/${s.id}` : `/sources/${s.id}/edit`)}><Pencil /></Button>
                             <Button size="icon" variant="ghost" aria-label={`Delete ${s.name}`} title={isAdmin ? "Delete" : "Requires admin role"} disabled={!isAdmin} onClick={() => setToDelete(s)}><Trash2 /></Button>
                           </div>
                         </TableCell>
