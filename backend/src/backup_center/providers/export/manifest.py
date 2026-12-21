@@ -190,7 +190,8 @@ def sanitize_status(kind: str, d: dict[str, Any]) -> dict[str, Any]:
             cat = x.get("last_failure_category")
             st = x.get("last_status")
             ex = x.get("last_success_export_id")
-            srcs.append({"id": sid, "last_start": _iso(x.get("last_start")), "last_status": st if st in ("running", "success", "failed") else None, "last_success": _iso(x.get("last_success")),
+            cs = x.get("current_stage") if isinstance(x.get("current_stage"), dict) else None
+            srcs.append({"id": sid, "current_stage": {"n": _int(cs.get("n"), 1, 7), "of": 7} if cs and _int(cs.get("n"), 1, 7) else None, "last_start": _iso(x.get("last_start")), "last_status": st if st in ("running", "success", "failed") else None, "last_success": _iso(x.get("last_success")),
                          "last_success_export_id": ex if isinstance(ex, str) and EXPORT_ID_RE.match(ex) else None, "last_failure_at": _iso(x.get("last_failure_at")),
                          "last_failure_category": (cat if isinstance(cat, str) and _CATEGORY.match(cat) else "unknown") if cat is not None else None})  # fmt: skip
     out["sources"] = srcs

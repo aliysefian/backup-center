@@ -111,12 +111,16 @@ else say "--no-reload: reload sshd yourself"; fi
 # ---- 7. what is NOT done
 cat <<MSG
 
-Installed. Nothing is scheduled yet:
-  1. Edit $ETC/config.yaml and put database passwords in $ETC/credentials/<credential_ref> (root, mode 0600).
-  2. backup-export validate-config
-  3. backup-export run --source <id>          # one manual export
-  4. backup-export render-systemd && systemctl daemon-reload && systemctl enable --now backup-export-<id>.timer backup-export-retention.timer backup-export-status.timer
-  5. backup-export doctor                      # verifies the security controls on THIS host
+Installed. Nothing is scheduled and nothing was started. The account $USER_NAME was created by this installer: do not create it by hand.
+Next (all on THIS server, as root):
+  1. Edit $ETC/config.yaml: every source you want must say "enabled: true" (the example ships GitLab as false).
+     Database passwords go in $ETC/credentials/<credential_ref> (root, mode 0600), never in config.yaml.
+  2. backup-export validate-config               # lists every source and whether it is enabled
+  3. backup-export preflight                     # finds predictable failures BEFORE a long backup
+  4. backup-export run --source <source-id>      # one export by hand; you see stages [1/7] .. [7/7]
+  5. backup-export render-systemd                # writes the units and PRINTS the exact commands to enable them
+  6. backup-export doctor                        # the same checks, grouped, also inside the systemd sandbox
+Documentation: https://aliysefian.github.io/backup-center/#/docs/tutorial-read-only-export
 MSG
 if [ -n "${PUBKEY_FILE}" ] || [ -e "$AUTH_DIR/$USER_NAME" ]; then
   say "diagnostics:"; backup-export --config "$ETC/config.yaml" doctor || say "doctor reported problems (see above)"

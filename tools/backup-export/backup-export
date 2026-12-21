@@ -12,55 +12,101 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bexport import VERSION, config, doctor, retention, status, systemd  # noqa: E402
-from bexport.runner import run_source  # noqa: E402
+from bexport import VERSION, config, doctor, errors, publish, retention, status, systemd  # noqa: E402
+from bexport.runner import PROVIDER_DIR, locate, run_source  # noqa: E402
 from bexport.util import ExportError  # noqa: E402
 
 DEFAULT_CONFIG = "/etc/backup-export/config.yaml"
+EXE = "/usr/local/sbin/backup-export"
 
 
 def load(args: argparse.Namespace) -> config.Config:
     try:
         return config.load(args.config)
     except (config.ConfigError, OSError) as e:
-        print(f"configuration error: {e}", file=sys.stderr)
+        print(f"configuration error: {e}\n  {errors.describe('config_invalid')}", file=sys.stderr)
         raise SystemExit(2) from e
 
 
-def main(argv: list[str] | None = None) -> int:
+def source_table(cfg: config.Config) -> list[tuple[str, str, bool]]:
+    return [(sid, locate(cfg, sid)[0], bool(getattr(locate(cfg, sid)[1], "enabled", True))) for sid in cfg.source_ids()]
+
+
+def unit_names(sid: str) -> tuple[str, str]:
+    return f"backup-export-{sid}.service", f"backup-export-{sid}.timer"
+
+
+def activation_commands(cfg: config.Config, config_path: str = DEFAULT_CONFIG) -> list[str]:
+    """Ready-to-copy commands, derived from the configured source ids (never typed by hand)."""
+    enabled = [sid for sid, _, en in source_table(cfg) if en]
+    timers = " ".join([*(unit_names(s)[1] for s in enabled), "backup-export-retention.timer", "backup-export-status.timer"])
+    lines = ["sudo systemctl daemon-reload", f"sudo systemctl enable --now {timers}", "systemctl list-timers 'backup-export-*'"]
+    for sid in enabled:
+        svc, _ = unit_names(sid)
+        lines += [f"sudo systemctl start --no-block {svc}      # run {sid} now, under the real sandbox", f"sudo journalctl -u {svc} -f      # follow it"]
+    return lines
+
+
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="backup-export", description=__doc__)
     ap.add_argument("--config", default=os.environ.get("BACKUP_EXPORT_CONFIG", DEFAULT_CONFIG))
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("validate-config", help="validate the configuration and exit")
+    sub.add_parser("validate-config", help="validate the configuration and list every source with its enabled state")
     r = sub.add_parser("run", help="generate and publish one export now")
     g = r.add_mutually_exclusive_group(required=True)
     g.add_argument("--source")
     g.add_argument("--provider", choices=["postgresql_logical", "gitlab", "files"])
     g.add_argument("--all", action="store_true")
+    pf = sub.add_parser("preflight", help="check that a run would succeed, including publication in the systemd sandbox, before any backup starts")
+    pf.add_argument("--source")
+    pf.add_argument("--no-sandbox", action="store_true", help="skip the transient-unit sandbox test")
+    pp = sub.add_parser("probe-publish", help="(internal) test the atomic publication in the current environment")
+    pp.add_argument("--source", required=True)
     rt = sub.add_parser("retention", help="apply the local retention policy")
     rt.add_argument("--dry-run", action="store_true")
     sub.add_parser("status", help="publish the sanitized status documents")
     sub.add_parser("list", help="list published exports")
-    d = sub.add_parser("doctor", help="validate the security controls on this host")
+    sch = sub.add_parser("schedule", help="show the unit names and timer state of every source")
+    sch.add_argument("--json", action="store_true")
+    d = sub.add_parser("doctor", help="diagnose the installation, grouped by area (PASS / WARN / FAIL / SKIP)")
     d.add_argument("--user", default="backup-export")
+    d.add_argument("--source")
     d.add_argument("--no-sshd", action="store_true")
-    rs = sub.add_parser("render-systemd", help="write service and timer units (does not enable them)")
+    d.add_argument("--json", action="store_true")
+    rs = sub.add_parser("render-systemd", help="write service and timer units (does not enable them) and print the exact commands to enable them")
     rs.add_argument("--output", default="/etc/systemd/system")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
     cfg = load(a)
     if a.cmd == "validate-config":
         print(f"ok: server {cfg.server_id}, {len(cfg.postgresql)} PostgreSQL, {len(cfg.gitlab)} GitLab, {len(cfg.files)} file source(s)")
+        for sid, prov, en in source_table(cfg):
+            print(f"  {sid:<28} {prov:<20} {'enabled' if en else 'DISABLED (enabled: false): no timer, `run` refuses it'}")
+        off = [sid for sid, _, en in source_table(cfg) if not en]
+        if off:
+            print(f"warning: {len(off)} source(s) disabled: {', '.join(off)}. Set `enabled: true` in {a.config} to use them.", file=sys.stderr)
+        if not [1 for _, _, en in source_table(cfg) if en]:
+            print("warning: no source is enabled: nothing would be backed up", file=sys.stderr)
         return 0
     if a.cmd == "run":
-        ids = [a.source] if a.source else [x for x in cfg.source_ids() if a.all or _prov(cfg, x) == a.provider]
+        if a.source:
+            ids = [a.source]
+        else:
+            all_ids = [x for x in cfg.source_ids() if a.all or locate(cfg, x)[0] == a.provider]
+            ids = [x for x in all_ids if getattr(locate(cfg, x)[1], "enabled", True)]
+            for x in set(all_ids) - set(ids):
+                print(f"skipping {x}: disabled in the configuration (not a failure)", file=sys.stderr)
         rc = 0
         for sid in ids:
             try:
                 print(run_source(cfg, sid))
             except ExportError as e:
-                print(f"{sid}: {e.category}: {e}", file=sys.stderr)
+                print(f"{sid}: {e.category}: {e}\n  {errors.describe(e.category)}", file=sys.stderr)
                 rc = 75 if e.transient else 1
             finally:
                 try:
@@ -68,6 +114,20 @@ def main(argv: list[str] | None = None) -> int:
                 except OSError as e:
                     logging.warning("status not written: %s", e)
         return rc
+    if a.cmd == "probe-publish":
+        try:
+            prov, _ = locate(cfg, a.source)
+            res = publish.probe(cfg.export_dir, cfg.staging_dir, PROVIDER_DIR[prov], a.source)
+            print(json.dumps(res))
+            return 0
+        except ExportError as e:
+            print(f"{e.category}: {e}", file=sys.stderr)
+            return 3
+    if a.cmd == "preflight":
+        checks = [c for c in doctor.run(cfg, check_sshd=False, source=a.source, exe=str(Path(__file__).resolve()), config_path=a.config) if c.category in ("Configuration", "Providers", "Publication", "Storage", "systemd")]
+        if a.no_sandbox:
+            checks = [c for c in checks if "systemd sandbox" not in c.name]
+        return _print_checks(checks, False)
     if a.cmd == "retention":
         res = retention.apply(cfg, dry_run=a.dry_run)
         n = retention.clean_staging(cfg, older_than_minutes=cfg.limits.max_execution_minutes * 2, locked=set()) if not a.dry_run else 0
@@ -81,25 +141,60 @@ def main(argv: list[str] | None = None) -> int:
         for e in retention.list_exports(cfg.export_dir):
             print(f"{e.source_id}\t{e.export_id}\t{e.size}")
         return 0
+    if a.cmd == "schedule":
+        rows = []
+        for sid, prov, en in source_table(cfg):
+            svc, tmr = unit_names(sid)
+            ens, act = doctor.timer_state(tmr) if en else ("-", "-")
+            rows.append({"source": sid, "provider": prov, "enabled": en, "service": svc, "timer": tmr, "timer_enabled": ens, "timer_active": act})
+        for u in ("backup-export-retention.timer", "backup-export-status.timer"):
+            ens, act = doctor.timer_state(u)
+            rows.append({"source": "-", "provider": "-", "enabled": True, "service": u.replace(".timer", ".service"), "timer": u, "timer_enabled": ens, "timer_active": act})
+        if a.json:
+            print(json.dumps(rows, indent=1))
+        else:
+            for x in rows:
+                print(f"{x['source']:<24} {x['service']:<44} {x['timer']:<42} {'enabled' if x['enabled'] else 'DISABLED':<9} timer: {x['timer_enabled']}/{x['timer_active']}")
+            print("\nNext runs:  systemctl list-timers 'backup-export-*'")
+        return 0
     if a.cmd == "doctor":
-        res = doctor.run(cfg, a.user, check_sshd=not a.no_sshd)
-        for c in res:
-            print(f"[{'PASS' if c.ok else 'FAIL'}] {c.name}: {c.detail}" + ("" if c.evidence == "verified" else f" ({c.evidence})"))
-        return 0 if all(c.ok for c in res if c.evidence == "verified") else 1
+        res = doctor.run(cfg, a.user, check_sshd=not a.no_sshd, source=a.source, exe=str(Path(__file__).resolve()), config_path=a.config)
+        if a.json:
+            print(json.dumps([c.as_dict() for c in res], indent=1))
+            return 0 if not any(c.status == doctor.FAIL for c in res) else 1
+        return _print_checks(res, True)
     if a.cmd == "render-systemd":
         out = Path(a.output)
+        written = []
         for name, text in systemd.render(cfg).items():
             (out / name).write_text(text)
             os.chmod(out / name, 0o644)
-            print(name)
+            written.append(name)
+        print("Wrote:")
+        for n in written:
+            print(f"  {out / n}")
+        for sid, _, en in source_table(cfg):
+            if not en:
+                print(f"  (skipped {sid}: disabled in the configuration)")
+        print("\nNothing is enabled yet. To enable and start (these are the exact names from your configuration):\n")
+        for ln in activation_commands(cfg, a.config):
+            print(f"  {ln}")
         return 0
     return 2
 
 
-def _prov(cfg: config.Config, sid: str) -> str:
-    from bexport.runner import locate
-
-    return locate(cfg, sid)[0]
+def _print_checks(res: list, headers: bool) -> int:
+    cur = None
+    for c in res:
+        if headers and c.category != cur:
+            cur = c.category
+            print(f"\n== {cur} ==")
+        print(f"[{c.status}] {c.name}: {c.detail}" if c.detail else f"[{c.status}] {c.name}")
+        if c.status in (doctor.FAIL, doctor.WARN) and c.action:
+            print(f"       Action: {c.action}")
+    n = {k: sum(1 for c in res if c.status == k) for k in (doctor.PASS, doctor.WARN, doctor.FAIL, doctor.SKIP)}
+    print(f"\n{n[doctor.PASS]} passed, {n[doctor.WARN]} warning(s), {n[doctor.FAIL]} failed, {n[doctor.SKIP]} skipped")
+    return 0 if n[doctor.FAIL] == 0 else 1
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import os
 
 from .config import Config
 
-TOO_BROAD = {"/", "/var", "/var/lib", "/usr", "/etc", "/home", "/opt", "/srv", "/run", "/tmp"}  # noqa: S108
+TOO_BROAD = {"/", "/var", "/var/lib", "/usr", "/etc", "/home", "/opt", "/srv", "/run", "/tmp"}
 
 HARDENING = """NoNewPrivileges=yes
 PrivateTmp=yes

@@ -53,4 +53,4 @@ def write(cfg: Config) -> None:
         perms.apply(d / name, is_dir=False)
 
 
-__all__ = ["build", "write", "datetime"]
+__all__ = ["build", "datetime", "write"]

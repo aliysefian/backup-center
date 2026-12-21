@@ -20,7 +20,8 @@ from . import Ctx, Result
 CONSISTENCY = {"type": "LIVE_FILE_COPY", "atomic_snapshot": False, "guarantee": "Files were read while the application may have been writing. Not application-consistent."}  # fmt: skip
 
 
-def generate_source(ctx: Ctx, f) -> Result:  # noqa: ANN001
+def generate_source(ctx: Ctx, f) -> Result:
+    ctx.stage(3, f"Resolving the approved path {f.path}")
     root = Path(f.path)
     if root.is_symlink():
         raise ExportError("unsafe_source", f"{f.path} is a symbolic link: configure the real path")
@@ -35,6 +36,7 @@ def generate_source(ctx: Ctx, f) -> Result:  # noqa: ANN001
     def excluded(rel: str) -> bool:
         return any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(os.path.basename(rel), pat) for pat in f.excludes)
 
+    ctx.stage(4, "Archiving the approved files")
     with tarfile.open(part, "w:gz") as tar:
         def add(path: Path, arc: str) -> None:
             st = os.lstat(path)
@@ -68,6 +70,7 @@ def generate_source(ctx: Ctx, f) -> Result:  # noqa: ANN001
         except ExportError:
             part.unlink(missing_ok=True)
             raise
+    ctx.stage(5, "Verifying the archive")
     if counts["skipped_special"]:
         warnings.append(f"{counts['skipped_special']} device, socket or FIFO entries were skipped")
     final = ctx.staging / name

@@ -18,13 +18,11 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import { Mermaid } from "./Mermaid";
-import remarkGfm from "remark-gfm";
-import { docs, groups, headingId, type DocPage } from "./content";
+import { docs, groups } from "./content";
 import { AppLink, docHref, useRoute } from "./navigation";
 import { ProductTour } from "./ProductTour";
-import { ExportGuide } from "./ExportGuide";
+import { SetupGuide } from "./SetupGuide";
+import { DocArticle } from "./DocView";
 
 function Brand() {
   return (
@@ -165,55 +163,13 @@ function Home() {
         <div className="section-heading"><div><p className="eyebrow">Documentation</p><h2>Start with the job in front of you</h2></div></div>
         <div className="doc-grid">
           {[
-            ["installation", "Deploy", "Prepare storage, generate secrets, and start the stack."],
-            ["backup-configuration", "Configure", "Define sources, schedules, verification, and retention."],
-            ["operations-runbook", "Operate", "Run daily checks, drills, upgrades, and rotations."],
-            ["restore-guide", "Recover", "Export and validate data before production recovery."],
+            ["start-choose-architecture", "Choose", "Standard SSH or Read-only Backup Export: which one fits."],
+            ["tutorial-gitlab-read-only", "GitLab", "Two servers to a verified, scheduled GitLab backup."],
+            ["tutorial-postgresql-read-only", "PostgreSQL", "Role, dumps, schedule, import and restore verification."],
+            ["troubleshooting-export", "Troubleshoot", "Every error by stage: meaning, diagnosis, safe fix."],
           ].map(([slug, title, summary], index) => <AppLink href={docHref(slug)} key={slug}><span>0{index + 1}</span><h3>{title}</h3><p>{summary}</p><strong>Open guide <ArrowRight /></strong></AppLink>)}
         </div>
       </section>
-    </main>
-  );
-}
-
-function extractHeadings(content: string) {
-  return content.split("\n").filter((line) => /^##\s/.test(line)).map((line) => line.replace(/^##\s+/, "")).slice(0, 12);
-}
-
-function rewriteLink(href: string | undefined, current: DocPage) {
-  if (!href) return href;
-  if (href.startsWith("http") || href.startsWith("#")) return href.startsWith("#") ? docHref(current.slug, href.slice(1)) : href;
-  const [filename, anchor] = href.split("#");
-  const slug = filename.replace(/\.md$/i, "").toLowerCase().replace(/_/g, "-");
-  return docHref(slug || current.slug, anchor);
-}
-
-function DocArticle({ doc }: { doc: DocPage }) {
-  const headings = extractHeadings(doc.content);
-  return (
-    <main id="content" className="doc-layout">
-      <article className="markdown">
-        <div className="doc-kicker"><span>{doc.group}</span><span>Maintained with the repository</span></div>
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            h1: ({ children }) => <h1>{children}</h1>,
-            h2: ({ children }) => <h2 id={headingId(children)}>{children}</h2>,
-            h3: ({ children }) => <h3 id={headingId(children)}>{children}</h3>,
-            a: ({ href, children }) => {
-              const resolved = rewriteLink(href, doc);
-              return resolved?.startsWith("#") ? <AppLink href={resolved}>{children}</AppLink> : <a href={resolved}>{children}</a>;
-            },
-            pre: ({ children }) => {
-              const child = children as React.ReactElement<{ className?: string; children?: React.ReactNode }>;
-              if (child?.props?.className?.includes("language-mermaid")) return <Mermaid source={String(child.props.children ?? "").replace(/\n$/, "")} />;
-              return <div className="code-block"><CopyButton value={String((children as React.ReactElement<{ children?: React.ReactNode }>)?.props?.children ?? "").replace(/\n$/, "")} /><pre>{children}</pre></div>;
-            },
-          }}
-        >{doc.content}</ReactMarkdown>
-        <div className="doc-footer"><p>Found an issue in this guide?</p><a href={`https://github.com/aliysefian/backup-center/edit/main/docs/${doc.slug.replace(/-/g, "_").toUpperCase()}.md`} target="_blank" rel="noreferrer"><Github /> Edit on GitHub</a></div>
-      </article>
-      <aside className="toc" aria-label="On this page"><h2>On this page</h2>{headings.map((heading) => <AppLink key={heading} href={docHref(doc.slug, headingId(heading))}>{heading}</AppLink>)}</aside>
     </main>
   );
 }
@@ -238,7 +194,7 @@ export function App() {
           <ThemeButton />
           <a className="github-button" href="https://github.com/aliysefian/backup-center" target="_blank" rel="noreferrer"><Github /><span>GitHub</span></a>
         </header>
-        {route.kind === "home" ? <Home /> : route.kind === "tour" ? <ProductTour /> : route.kind === "guide" ? <ExportGuide /> : doc ? <DocArticle doc={doc} /> : <main id="content" className="not-found"><h1>Document not found</h1><AppLink href="#/">Return to documentation</AppLink></main>}
+        {route.kind === "home" ? <Home /> : route.kind === "tour" ? <ProductTour /> : route.kind === "guide" ? <SetupGuide /> : doc ? <DocArticle doc={doc} /> : <main id="content" className="not-found"><h1>Document not found</h1><AppLink href="#/">Return to documentation</AppLink></main>}
       </div>
     </div>
   );

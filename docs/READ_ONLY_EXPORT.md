@@ -34,6 +34,8 @@ flowchart LR
   BC -->|read-only SFTP, pinned host key| SSHD
 ```
 
+> **Task-oriented guides:** [start here](TUTORIAL_READ_ONLY_EXPORT.md) · [GitLab](TUTORIAL_GITLAB_READ_ONLY.md) · [PostgreSQL](TUTORIAL_POSTGRESQL_READ_ONLY.md) · [install](RO_INSTALL_TOOLKIT.md) · [configure](RO_CONFIGURE_SOURCES.md) · [scheduling](RO_SCHEDULING.md) · [troubleshooting](TROUBLESHOOTING_EXPORT.md). This page is the architecture and security model; the guides are the step-by-step procedures.
+
 ## 1. What you get, step by step (quick start)
 
 > Prefer to be guided? The documentation website has an **Interactive setup guide** (type your values once, every command and the configuration update, progress is remembered) and a [written tutorial](TUTORIAL_READ_ONLY_EXPORT.md).
@@ -41,8 +43,8 @@ flowchart LR
 1. **Backup Center → Read-only Export → Register a server.** Give it a name, the address and (recommended) the address Backup Center connects from. A key pair is generated **for this server only**; the private key stays in Backup Center.
 2. **Get the toolkit** (build it with `bash tools/backup-export/release.sh dist` from a reviewed checkout, or download the release `export-v<version>` once one is published; see [section 16](#16-upgrade-and-rollback)), **then on the production server** (as an administrator) verify it and install it with the public key:
    ```bash
-   sha256sum -c backup-export-1.0.1.tar.gz.sha256
-   tar xzf backup-export-1.0.1.tar.gz && cd backup-export-1.0.1
+   sha256sum -c backup-export-1.1.0.tar.gz.sha256
+   tar xzf backup-export-1.1.0.tar.gz && cd backup-export-1.1.0
    sudo ./install.sh --pubkey-file /tmp/backup-center.pub --from-ip <BACKUP_CENTER_IP>
    ```
 3. **Edit `/etc/backup-export/config.yaml`** (the wizard proposes one; you review it) and put database passwords in `/etc/backup-export/credentials/<name>` (root, mode 0600). Then `sudo backup-export validate-config`.
