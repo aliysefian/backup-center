@@ -239,3 +239,25 @@ def test_every_new_guide_is_registered_on_the_site_and_the_slug_matches_the_file
 def test_the_docs_do_not_ask_for_secrets_in_places_that_are_stored_in_the_browser():
     guide = (ROOT.parents[1] / "site" / "src" / "guideModel.ts").read_text()
     assert "password" not in guide.lower().replace("passwords", "") or "never" in guide.lower()
+
+
+def test_every_page_a_guide_links_to_is_registered_on_the_site():
+    content = (ROOT.parents[1] / "site" / "src" / "content.ts").read_text()
+    slugs = set(re.findall(r'slug: "([a-z0-9-]+)"', content))
+    for doc in GUIDES + ["TUTORIAL_READ_ONLY_EXPORT.md", "START_WHAT_IS.md", "START_CHOOSE_ARCHITECTURE.md", "START_REQUIREMENTS.md", "START_PRODUCTION_CHECKLIST.md", "REF_CONFIG_SCHEMA.md", "REF_SECURITY_CONTROLS.md", "REF_LIMITATIONS.md", "REF_CLI.md", "REF_ERROR_CODES.md"]:
+        text = (DOCS / doc).read_text()
+        for lang, info, body in blocks(text):
+            text = text.replace(body, "")
+        for m in re.finditer(r"\]\(([A-Za-z0-9_./-]+\.md)(?:#[^)]*)?\)", text):
+            slug = m.group(1).split("/")[-1][:-3].lower().replace("_", "-")
+            assert slug in slugs, f"{doc} links to {m.group(1)} but the site has no page {slug}"
+
+
+def test_every_markdown_page_of_the_docs_folder_is_on_the_site_or_deliberately_not():
+    content = (ROOT.parents[1] / "site" / "src" / "content.ts").read_text()
+    not_published = {"RELEASING.md", "phase-1-implementation-audit.md", "phase-1-implementation-report.md"}
+    for p in list(DOCS.glob("*.md")) + list((DOCS / "security").glob("*.md")):
+        if p.name in not_published:
+            continue
+        rel = p.relative_to(DOCS).as_posix()
+        assert f'/docs/{rel}?raw' in content, f"{rel} is not registered on the documentation site"

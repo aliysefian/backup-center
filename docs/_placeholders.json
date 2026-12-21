@@ -1,5 +1,5 @@
 {
-  "shared": {"server_id": "prod-gitlab", "prod_host": "203.0.113.50", "bc_ip": "203.0.113.10", "ssh_port": "22", "toolkit_version": "1.0.1"},
+  "shared": {"server_id": "prod-gitlab", "prod_host": "203.0.113.50", "bc_ip": "203.0.113.10", "ssh_port": "22", "toolkit_version": "1.1.0"},
   "gitlab": {"source_id": "gitlab-prod", "compose_project": "gitlab", "compose_service": "gitlab", "container": "gitlab-gitlab-1"},
   "postgresql": {"source_id": "shop-db", "compose_project": "shop", "compose_service": "db", "container": "shop-db-1", "pg_role": "backup_user", "pg_databases": "shop"},
   "files": {"source_id": "shop-files", "files_path": "/opt/shop/media"}

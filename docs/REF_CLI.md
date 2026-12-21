@@ -1,6 +1,6 @@
 # CLI reference: `backup-export`
 
-> Generated from the real command-line parser of toolkit 1.0.1 (`python3 tools/backup-export/gen_reference.py`). Every command below exists; nothing is described that the program does not accept.
+> Generated from the real command-line parser of toolkit 1.1.0 (`python3 tools/backup-export/gen_reference.py`). Every command below exists; nothing is described that the program does not accept.
 
 All commands run on the **PRODUCTION SERVER**, as root (`sudo`). The configuration file defaults to `/etc/backup-export/config.yaml` (override with `--config` or `BACKUP_EXPORT_CONFIG`).
 

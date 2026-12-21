@@ -169,3 +169,67 @@ def test_the_unit_names_in_the_output_come_from_the_configured_source_ids_only(s
         assert dx(sd, "test -f /etc/systemd/system/backup-export-photos-main.service && echo yes").stdout.strip() == "yes"
     finally:
         dx(sd, "sed -i 's/{id: photos-main,/{id: media,/' /etc/backup-export/config.yaml && backup-export render-systemd >/dev/null && rm -f /etc/systemd/system/backup-export-photos-main.* && systemctl daemon-reload")
+
+
+# ------------------------------------------------------------------------------------------------ upgrading a REAL existing installation
+def _old_release(tag: str, dest: Path) -> Path:
+    """The toolkit exactly as released under a tag (git archive), not a re-creation of it."""
+    repo = TOOLKIT.parents[1]
+    if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", tag], capture_output=True).returncode:  # noqa: S603, S607
+        pytest.skip(f"tag {tag} is not available in this checkout")
+    dest.mkdir(parents=True)
+    arc = subprocess.run(["git", "-C", str(repo), "archive", f"{tag}:tools/backup-export"], capture_output=True, check=True).stdout  # noqa: S603, S607
+    subprocess.run(["tar", "-x", "-C", str(dest)], input=arc, check=True)  # noqa: S603, S607
+    return dest
+
+
+def test_upgrading_the_released_1_0_0_reproduces_its_failure_keeps_everything_and_fixes_it(tmp_path):
+    old = _old_release("export-v1.0.0", tmp_path / "old")
+    if sh("docker", "image", "inspect", IMAGE, check=False).returncode:
+        pytest.skip("image not built yet (run the other tests of this module first)")
+    name = f"bxit-up-{uuid.uuid4().hex[:6]}"
+    sh("docker", "run", "-d", "--name", name, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock", IMAGE)
+    try:
+        for _ in range(60):
+            if dx(name, "systemctl is-system-running", check=False).stdout.strip() in ("running", "degraded"):
+                break
+            subprocess.run(["sleep", "1"])  # noqa: S603, S607
+        key = tmp_path / "k"
+        sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key))
+        sh("docker", "cp", str(old), f"{name}:/old")
+        sh("docker", "cp", str(TOOLKIT), f"{name}:/new")
+        sh("docker", "cp", f"{key}.pub", f"{name}:/tmp/k.pub")
+        dx(name, "mkdir -p /srv/app/media && head -c 400000 /dev/urandom > /srv/app/media/blob && systemctl enable --now ssh")
+        assert dx(name, "cd /old && ./install.sh --pubkey-file /tmp/k.pub 2>&1", check=False).returncode == 0
+        assert dx(name, "backup-export --version").stdout.strip() == "1.0.0"
+        sh("docker", "exec", "-i", name, "bash", "-c", "cat > /etc/backup-export/config.yaml", stdin=CONFIG.replace("    - {id: docs, path: /srv/app/docs}\n", ""))
+        dx(name, "backup-export render-systemd >/dev/null && systemctl daemon-reload")
+        # 1.0.0's own units: the real production failure, under the real sandbox, AFTER the work was done
+        r = dx(name, "systemctl start backup-export-media.service", check=False)
+        log = dx(name, "journalctl -u backup-export-media.service --no-pager -o cat").stdout
+        assert r.returncode != 0 and "Invalid cross-device link" in log and "OSError" in log, log
+        # a manual run (no sandbox) works and leaves a real export that must survive the upgrade
+        e1 = dx(name, "backup-export run --source media 2>/dev/null").stdout.strip().splitlines()[-1]
+        before = dx(name, "cd /var/lib/backup-export/sftp-root/exports/files/media/" + e1 + " && sha256sum * | sha256sum; sha256sum /etc/backup-export/config.yaml /etc/ssh/authorized_keys/backup-export").stdout
+        # upgrade exactly as documented
+        up = dx(name, "cd /new && ./install.sh 2>&1", check=False)
+        assert up.returncode == 0, up.stdout
+        assert "backup-export validate-config" in up.stdout and "render-systemd" in up.stdout and "do not create it by hand" in up.stdout
+        assert dx(name, "backup-export --version").stdout.strip() == "1.1.0"
+        after = dx(name, "cd /var/lib/backup-export/sftp-root/exports/files/media/" + e1 + " && sha256sum * | sha256sum; sha256sum /etc/backup-export/config.yaml /etc/ssh/authorized_keys/backup-export").stdout
+        assert after == before  # the export, the configuration and the key were not touched
+        # the OLD unit is still there: the new doctor says so and says how to fix it
+        doc = dx(name, "backup-export doctor --source media --no-sshd 2>&1", check=False)
+        assert doc.returncode == 1 and "[FAIL] media: one writable path in the unit" in doc.stdout and "[FAIL] media: atomic publication inside the systemd sandbox" in doc.stdout
+        # and the new preflight refuses to start the long work under that unit
+        r2 = dx(name, "systemctl start backup-export-media.service", check=False)
+        log2 = dx(name, "journalctl -u backup-export-media.service --since '-1min' --no-pager -o cat").stdout
+        assert r2.returncode != 0 and "publish_cross_mount" in log2 and "[4/7]" not in log2
+        # regenerate the units as the upgrade notes say
+        dx(name, "backup-export render-systemd >/dev/null && systemctl daemon-reload")
+        assert dx(name, "backup-export doctor --source media --no-sshd 2>&1", check=False).returncode == 0
+        dx(name, "systemctl start backup-export-media.service")
+        listed = dx(name, "backup-export list").stdout.split()
+        assert listed.count("media") == 2 and e1 in listed  # the old export AND a new one
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)  # noqa: S603, S607

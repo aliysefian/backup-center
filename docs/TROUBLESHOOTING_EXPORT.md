@@ -823,11 +823,11 @@ systemctl cat backup-export-<source-id>.service | grep ReadWritePaths
 findmnt -T /var/lib/backup-export/private-staging; findmnt -T /var/lib/backup-export/sftp-root/exports
 ```
 
-**Safe fix:** Upgrade to toolkit 1.0.1 or newer, then `sudo backup-export render-systemd && sudo systemctl daemon-reload`: the unit then has **one** writable path. If staging and exports really are on different filesystems, put `/var/lib/backup-export` on one filesystem: a copy would not be atomic and a partial export could be seen through SFTP, so the toolkit refuses it.
+**Safe fix:** Upgrade to toolkit 1.0.1 or newer (1.1.0 also tests this at stage 2/7 and in `doctor`), then `sudo backup-export render-systemd && sudo systemctl daemon-reload`: the unit then has **one** writable path. If staging and exports really are on different filesystems, put `/var/lib/backup-export` on one filesystem: a copy would not be atomic and a partial export could be seen through SFTP, so the toolkit refuses it.
 
 **Success looks like:** `doctor`: `one writable path in the unit` and `atomic publication inside the systemd sandbox` are PASS.
 
-**Retry needed:** Yes, after the fix (version 1.0.1+ finds this at stage 2/7, before any backup work). **Existing backup data affected:** Nothing was published; no export is partial. The archive stays in the GitLab container and is removed a day later by a later run.
+**Retry needed:** Yes, after the fix (1.1.0 and newer find this at stage 2/7, before any backup work). **Existing backup data affected:** Nothing was published; no export is partial. The archive stays in the GitLab container and is removed a day later by a later run.
 
 ### publish_cross_device
 
