@@ -184,7 +184,7 @@ function rewriteLink(href: string | undefined, current: DocPage) {
   if (!href) return href;
   if (href.startsWith("http") || href.startsWith("#")) return href.startsWith("#") ? docHref(current.slug, href.slice(1)) : href;
   const [filename, anchor] = href.split("#");
-  const slug = filename.replace(/\.md$/i, "").toLowerCase().replace(/_/g, "-");
+  const slug = filename.replace(/^.*\//, "").replace(/\.md$/i, "").toLowerCase().replace(/_/g, "-");
   return docHref(slug || current.slug, anchor);
 }
 

@@ -25,14 +25,14 @@ SENSITIVE_PARTS = ("secrets", "/ssl", "ssh_host", "private", ".key", "id_rsa")
 def sensitive_config(files: list[str], include_secrets: bool) -> bool:
     """TLS private keys, SSH host keys and gitlab-secrets.json make the configuration archive a credential: it is then marked sensitive."""
     return include_secrets or any(any(x in f.lower() for x in SENSITIVE_PARTS) for f in files)
-BACKUP_DIR = "/var/opt/gitlab/backups"
+BACKUP_DIR = "/var/opt/gitlab/backups"  # the default; a source can set backup_path
 
 
 def generate_instance(ctx: Ctx, g) -> Result:
     ctx.stage(3, "Resolving the GitLab container")
     ct = docker.resolve(g.target)
     # leftovers of an earlier run whose publication failed: archives named by this toolkit and older than a day (never GitLab's own backups)
-    docker.exec_run(ct, ["find", BACKUP_DIR, "-maxdepth", "1", "-name", STALE_GLOB, "-mtime", "+0", "-delete"], timeout=60, deadline=ctx.deadline)
+    docker.exec_run(ct, ["find", g.backup_path, "-maxdepth", "1", "-name", STALE_GLOB, "-mtime", "+0", "-delete"], timeout=60, deadline=ctx.deadline)
     rc, out, _ = docker.exec_run(ct, ["sh", "-c", "cat /opt/gitlab/version-manifest.txt 2>/dev/null | head -n 1; cat /opt/gitlab/embedded/service/gitlab-rails/VERSION 2>/dev/null"], timeout=60, deadline=ctx.deadline)
     lines = out.decode(errors="replace").splitlines()
     edition = "ee" if lines and "gitlab-ee" in lines[0] else ("ce" if lines and "gitlab-ce" in lines[0] else None)
@@ -45,7 +45,7 @@ def generate_instance(ctx: Ctx, g) -> Result:
     rc, _, err = docker.exec_run(ct, cmd, timeout=ctx.remaining(), deadline=ctx.deadline)
     if rc != 0:
         raise ExportError("gitlab_backup_failed", "gitlab-backup create failed: " + err.strip().splitlines()[-1][:200] if err.strip() else "gitlab-backup create failed")
-    inner = f"{BACKUP_DIR}/{bid}_gitlab_backup.tar"
+    inner = f"{g.backup_path}/{bid}_gitlab_backup.tar"
     rc, _, _ = docker.exec_run(ct, ["test", "-s", inner], timeout=60, deadline=ctx.deadline)
     if rc != 0:
         raise ExportError("artifact_missing", "gitlab-backup reported success but the archive for this execution does not exist")
@@ -85,5 +85,5 @@ def generate_instance(ctx: Ctx, g) -> Result:
     # if publication failed it stays (and the next run removes it once it is a day old) instead of the backup being lost
     def drop_container_copy() -> None:
         docker.exec_run(ct, ["rm", "-f", "--", inner], timeout=60)
-    return Result(arts, dict(CONSISTENCY), {"gitlab_version": version, "edition": edition, "external_dependencies": "object storage, container registry images and anything outside the backup are not included",
+    return Result(arts, dict(CONSISTENCY), {"gitlab_version": version, "edition": edition, "external_dependencies": "data kept in external object storage, an external PostgreSQL or Redis, and anything outside the native backup (gitlab-secrets.json, TLS keys, host files) are not part of the archive",
                   "recovery_prerequisites": ["the same GitLab version and edition", "gitlab-secrets.json (only if include_secrets)", "gitlab.rb"]}, warnings, {"structure": [{"name": "gitlab-backup.tar", "check": "tar + backup_information.yml", "ok": True}], "restore_tested": False}, [drop_container_copy])  # fmt: skip

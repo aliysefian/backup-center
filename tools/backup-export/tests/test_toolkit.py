@@ -656,3 +656,14 @@ def test_every_error_code_raised_in_the_code_is_in_the_registry():
     assert used - {"timeout"} <= set(errors.CODES) | {"timeout"}, sorted(used - set(errors.CODES))
     assert set(errors.CODES) >= used
     assert all(errors.docs_url(c).endswith(f"section={c}") for c in errors.CODES)
+
+
+def test_gitlab_backup_path_is_configurable_and_validated():
+    d = raw()
+    d["gitlab"]["instances"][0]["backup_path"] = "/data/backups"
+    assert config.parse(d).gitlab[0].backup_path == "/data/backups"
+    assert config.parse(raw()).gitlab[0].backup_path == "/var/opt/gitlab/backups"
+    for bad in ("relative", "/data/../etc", "/x\ny"):
+        d["gitlab"]["instances"][0]["backup_path"] = bad
+        with pytest.raises(config.ConfigError, match="backup_path"):
+            config.parse(d)

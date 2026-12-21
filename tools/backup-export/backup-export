@@ -47,7 +47,7 @@ def activation_commands(cfg: config.Config, config_path: str = DEFAULT_CONFIG) -
     return lines
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="backup-export", description=__doc__)
     ap.add_argument("--config", default=os.environ.get("BACKUP_EXPORT_CONFIG", DEFAULT_CONFIG))
     ap.add_argument("--version", action="version", version=VERSION)
@@ -76,7 +76,11 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--json", action="store_true")
     rs = sub.add_parser("render-systemd", help="write service and timer units (does not enable them) and print the exact commands to enable them")
     rs.add_argument("--output", default="/etc/systemd/system")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
     cfg = load(a)
     if a.cmd == "validate-config":

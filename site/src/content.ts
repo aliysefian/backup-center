@@ -61,7 +61,7 @@ export const groups: DocGroup[] = ["Start", "Configure", "Operate", "Understand"
 export function headingId(children: unknown): string {
   return String(children)
     .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/[^a-z0-9\s_-]/g, "")
     .trim()
     .replace(/\s+/g, "-");
 }
