@@ -61,7 +61,20 @@ def codes_reference() -> str:
     return "\n".join(out) + "\n"
 
 
-FILES = {"REF_CLI.md": cli_reference, "REF_ERROR_CODES.md": codes_reference}
+def cli_json() -> str:
+    import json
+
+    ap = load_cli().build_parser()
+    sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+    out = {}
+    for name, p in sub.choices.items():
+        flags = sorted({o for a in p._actions for o in a.option_strings if o.startswith("--") and o != "--help"})
+        choices = {o: list(a.choices) for a in p._actions if a.choices for o in a.option_strings if o.startswith("--")}
+        out[name] = {"flags": flags, "choices": choices}
+    return json.dumps({"version": VERSION, "commands": out}, indent=1, sort_keys=True) + "\n"
+
+
+FILES = {"REF_CLI.md": cli_reference, "REF_ERROR_CODES.md": codes_reference, "_cli.json": cli_json}
 
 if __name__ == "__main__":
     for name, fn in FILES.items():

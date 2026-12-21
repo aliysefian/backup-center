@@ -1,0 +1,71 @@
+{
+ "commands": {
+  "doctor": {
+   "choices": {},
+   "flags": [
+    "--json",
+    "--no-sshd",
+    "--source",
+    "--user"
+   ]
+  },
+  "list": {
+   "choices": {},
+   "flags": []
+  },
+  "preflight": {
+   "choices": {},
+   "flags": [
+    "--no-sandbox",
+    "--source"
+   ]
+  },
+  "probe-publish": {
+   "choices": {},
+   "flags": [
+    "--source"
+   ]
+  },
+  "render-systemd": {
+   "choices": {},
+   "flags": [
+    "--output"
+   ]
+  },
+  "retention": {
+   "choices": {},
+   "flags": [
+    "--dry-run"
+   ]
+  },
+  "run": {
+   "choices": {
+    "--provider": [
+     "postgresql_logical",
+     "gitlab",
+     "files"
+    ]
+   },
+   "flags": [
+    "--all",
+    "--provider",
+    "--source"
+   ]
+  },
+  "schedule": {
+   "choices": {},
+   "flags": [
+    "--json"
+   ]
+  },
+  "status": {
+   "choices": {},
+   "flags": []
+  },
+  "validate-config": {
+   "choices": {},
+   "flags": []
+  }
+ },
+ "version": "1.0.1"
+}
