@@ -116,7 +116,7 @@ export function steps(i: GuideInputs): Step[] {
       ifItFails: ["409: a server with this id exists; pick another id.", "422: the id must be lower-case letters, digits, - and _."] },
     { id: "download", title: "Download and verify the toolkit", where: "Production server",
       intro: "Get the toolkit: build it on a trusted machine (git clone, then bash tools/backup-export/release.sh dist, and copy the two files to the server), or download them from the repository's Releases page once a release has been published. Verify before you run anything as root. There is no curl | bash step.",
-      commands: ["# on a trusted machine: bash tools/backup-export/release.sh dist && scp dist/backup-export-1.0.0.tar.gz* you@server:/tmp/", "cd /tmp && sha256sum -c backup-export-1.0.0.tar.gz.sha256", "tar xzf backup-export-1.0.0.tar.gz && cd backup-export-1.0.0"], expect: "backup-export-1.0.0.tar.gz: OK", check: "the checksum matched",
+      commands: ["# on a trusted machine: bash tools/backup-export/release.sh dist && scp dist/backup-export-1.0.1.tar.gz* you@server:/tmp/", "cd /tmp && sha256sum -c backup-export-1.0.1.tar.gz.sha256", "tar xzf backup-export-1.0.1.tar.gz && cd backup-export-1.0.1"], expect: "backup-export-1.0.1.tar.gz: OK", check: "the checksum matched",
       ifItFails: ["FAILED: the file is corrupt or not the release. Do not install it; download again."] },
     { id: "install", title: "Install it", where: "Production server",
       intro: "The installer creates the shell-less backup-export account, the locked-down directories, the toolkit, and the restricted OpenSSH configuration. It validates sshd first and reloads it only if valid. It schedules nothing and touches no container.",

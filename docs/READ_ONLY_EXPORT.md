@@ -41,8 +41,8 @@ flowchart LR
 1. **Backup Center → Read-only Export → Register a server.** Give it a name, the address and (recommended) the address Backup Center connects from. A key pair is generated **for this server only**; the private key stays in Backup Center.
 2. **Get the toolkit** (build it with `bash tools/backup-export/release.sh dist` from a reviewed checkout, or download the release `export-v<version>` once one is published; see [section 16](#16-upgrade-and-rollback)), **then on the production server** (as an administrator) verify it and install it with the public key:
    ```bash
-   sha256sum -c backup-export-1.0.0.tar.gz.sha256
-   tar xzf backup-export-1.0.0.tar.gz && cd backup-export-1.0.0
+   sha256sum -c backup-export-1.0.1.tar.gz.sha256
+   tar xzf backup-export-1.0.1.tar.gz && cd backup-export-1.0.1
    sudo ./install.sh --pubkey-file /tmp/backup-center.pub --from-ip <BACKUP_CENTER_IP>
    ```
 3. **Edit `/etc/backup-export/config.yaml`** (the wizard proposes one; you review it) and put database passwords in `/etc/backup-export/credentials/<name>` (root, mode 0600). Then `sudo backup-export validate-config`.
@@ -302,6 +302,7 @@ The server page tracks these steps and says who vouches for each: *computed by B
 | Wizard: "SFTP unreachable" | Network, firewall, `from=` pin | Says nothing about production; check the address pin and the port |
 | "Host key mismatch" | Server reinstalled or an impersonation | Verify on the server before approving the new fingerprint |
 | "the server rejected the export key" (the host key matched) | Wrong key in `/etc/ssh/authorized_keys/backup-export`, a `from=` address that is not the one the server sees (Docker/NAT), the account excluded by `AllowUsers`, sshd not reloaded | On the server: `ssh-keygen -lf /etc/ssh/authorized_keys/backup-export` must show the fingerprint of the Backup Center page; `sudo sshd -T -C user=backup-export,host=x,addr=<BC address> \| grep -Ei 'authorizedkeysfile\|allowusers\|forcecommand'`; `sudo journalctl -u ssh -n 40` names the reason. Test by temporarily removing the `from="…",` part |
+| `publish_cross_mount` / `OSError: [Errno 18] Invalid cross-device link` during publication | The unit lists the export tree, staging and state as separate `ReadWritePaths`: systemd makes each one its own mount and `rename(2)` cannot cross mounts even on one disk (fixed in toolkit 1.0.1: one shared parent) | Update the toolkit (`./install.sh`), then `sudo backup-export render-systemd && sudo systemctl daemon-reload`. Quick fix on an affected server: set `ReadWritePaths=/var/lib/backup-export` (one path) in the `backup-export-*.service` files, then `daemon-reload` |
 | Discovery sees no exports | No timer enabled / nothing run yet | `backup-export run --source ...`, `backup-export list`, `systemctl list-timers 'backup-export-*'` |
 | Export `rejected` | Invalid manifest | Read the error code on the export row; fix the producer; the next export is a new id |
 | Export `failed: export_changed` | A published file was modified on the server | Investigate the server; exports are immutable by design |

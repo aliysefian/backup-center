@@ -39,15 +39,15 @@ Get the toolkit. **Option A, always available:** build it on a trusted machine f
 ```bash
 git clone https://github.com/aliysefian/backup-center && cd backup-center
 git checkout <the commit or tag you reviewed>
-bash tools/backup-export/release.sh dist          # writes dist/backup-export-1.0.0.tar.gz and .sha256
-scp dist/backup-export-1.0.0.tar.gz* you@server:/tmp/
+bash tools/backup-export/release.sh dist          # writes dist/backup-export-1.0.1.tar.gz and .sha256
+scp dist/backup-export-1.0.1.tar.gz* you@server:/tmp/
 ```
-The build is reproducible: building it twice, or on two machines, gives the same checksum, so you can compare. **Option B:** once a release `export-v1.0.0` has been published (the `release-export` workflow does this when a tag is pushed), download the `.tar.gz` and `.sha256` from the repository's *Releases* page.
+The build is reproducible: building it twice, or on two machines, gives the same checksum, so you can compare. **Option B:** once a release `export-v1.0.1` has been published (the `release-export` workflow does this when a tag is pushed), download the `.tar.gz` and `.sha256` from the repository's *Releases* page.
 
 Then, on the server:
 ```bash
-sha256sum -c backup-export-1.0.0.tar.gz.sha256      # must print: OK
-tar xzf backup-export-1.0.0.tar.gz && cd backup-export-1.0.0
+sha256sum -c backup-export-1.0.1.tar.gz.sha256      # must print: OK
+tar xzf backup-export-1.0.1.tar.gz && cd backup-export-1.0.1
 ```
 Compare the checksum with the one published next to the release on GitHub. There is no `curl | bash` step.
 

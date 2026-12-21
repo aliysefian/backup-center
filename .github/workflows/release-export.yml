@@ -1,5 +1,5 @@
 # Publishes the Read-only Backup Export toolkit as a GitHub Release: backup-export-<version>.tar.gz + .sha256.
-# Trigger: push a tag like `export-v1.0.0` (the version must match tools/backup-export/bexport/__init__.py).
+# Trigger: push a tag like `export-v1.0.1` (the version must match tools/backup-export/bexport/__init__.py).
 name: release-export
 on:
   push:

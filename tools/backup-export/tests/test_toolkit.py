@@ -474,3 +474,45 @@ def test_release_is_identical_wherever_the_output_goes_and_never_contains_itself
     finally:
         shutil.rmtree(inside, ignore_errors=True)
         shutil.rmtree(inside2, ignore_errors=True)
+
+
+# ------------------------------------------------------------------------------------------------ one writable mount for publication
+def test_units_make_one_shared_parent_writable_so_the_publication_rename_stays_on_one_mount(tmp_path):
+    """Regression (seen on a real server): separate ReadWritePaths entries are separate mounts and rename(2) failed with EXDEV."""
+    from bexport import systemd
+
+    units = systemd.render(cfg_for(tmp_path))
+    paths = {ln.split("=", 1)[1] for u in units.values() for ln in u.splitlines() if ln.startswith("ReadWritePaths=")}
+    assert paths == {str(tmp_path)}  # exactly ONE path, the parent of exports, staging and state
+    assert all(len(p.split()) == 1 for p in paths)
+
+
+def test_units_refuse_a_layout_without_a_dedicated_parent(tmp_path):
+    from bexport import systemd
+
+    c = cfg_for(tmp_path)
+    c.export_dir, c.staging_dir, c.state_dir = Path("/var/lib/a/exports"), Path("/var/lib/b/staging"), Path("/var/lib/c/state")
+    with pytest.raises(ValueError, match="one dedicated directory"):
+        systemd.render(c)
+    c.export_dir, c.staging_dir, c.state_dir = Path("/var/lib/backup-export/sftp-root/exports"), Path("/var/lib/backup-export/private-staging"), Path("/var/lib/backup-export/state")
+    assert "ReadWritePaths=/var/lib/backup-export\n" in systemd.render(c)["backup-export-sport-db.service"]
+
+
+def test_a_cross_mount_rename_is_reported_with_the_fix_and_publishes_nothing(tmp_path, monkeypatch):
+    import errno
+
+    exp = tmp_path / "sftp-root" / "exports"
+    exp.mkdir(parents=True)
+    st, arts = staged(tmp_path, {"a.dump": b"x"})
+    real = os.rename
+
+    def exdev(a, b):
+        if str(a) == str(st):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real(a, b)
+
+    monkeypatch.setattr(os, "rename", exdev)
+    with pytest.raises(ExportError) as e:
+        publish.publish(st, exp, "postgresql", "src", st.name, manifest_for(st, arts, st.name))
+    assert e.value.category == "publish_cross_mount" and "render-systemd" in str(e.value)
+    assert not (exp / "postgresql" / "src" / st.name).exists()

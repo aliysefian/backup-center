@@ -7,6 +7,7 @@ checked, and publication fails closed if it is not.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 from pathlib import Path
@@ -63,7 +64,13 @@ def publish(staging: Path, export_root: Path, provider: str, source_id: str, exp
             os.fsync(f.fileno())
     perms.apply(staging, is_dir=True)
     _fsync_dir(staging)
-    os.rename(staging, dest)  # the atomic step
+    try:
+        os.rename(staging, dest)  # the atomic step
+    except OSError as e:
+        if e.errno == errno.EXDEV:
+            # same disk but another MOUNT (typically a systemd ReadWritePaths entry of its own): the rename cannot be atomic, so nothing is published
+            raise ExportError("publish_cross_mount", "staging and the export tree are on different mounts (EXDEV): run `backup-export render-systemd` again, so the units make one shared parent writable, then `systemctl daemon-reload`") from e
+        raise
     _fsync_dir(parent)
     return dest
 

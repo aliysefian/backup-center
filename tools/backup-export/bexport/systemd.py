@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+
 from .config import Config
+
+TOO_BROAD = {"/", "/var", "/var/lib", "/usr", "/etc", "/home", "/opt", "/srv", "/run", "/tmp"}  # noqa: S108
 
 HARDENING = """NoNewPrivileges=yes
 PrivateTmp=yes
@@ -18,8 +22,23 @@ IOSchedulingClass=idle
 """
 
 
+def writable_root(cfg: Config) -> str:
+    """ONE directory that holds the export tree, the private staging and the state.
+
+    systemd makes every ReadWritePaths entry its own bind mount inside the service. The atomic publication is a rename from staging into the export
+    tree, and rename(2) fails with EXDEV between two different mounts even when they are the same disk. One shared parent is one mount, so the rename works.
+    """
+    paths = [cfg.export_dir.parent, cfg.staging_dir, cfg.state_dir]
+    common = os.path.commonpath([str(p) for p in paths])
+    if common in TOO_BROAD:
+        raise ValueError(
+            f"the export tree ({cfg.export_dir.parent}), the private staging ({cfg.staging_dir}) and the state ({cfg.state_dir}) must live under one dedicated directory "
+            f"(the default is /var/lib/backup-export); their only common parent is {common}, which is too broad to make writable")
+    return common
+
+
 def render(cfg: Config, exe: str = "/usr/local/sbin/backup-export") -> dict[str, str]:
-    rw = f"{cfg.export_dir.parent} {cfg.staging_dir} {cfg.state_dir}"
+    rw = writable_root(cfg)
     units: dict[str, str] = {}
     timeout = cfg.limits.max_execution_minutes * 60 + 300
     for sid in cfg.source_ids():
