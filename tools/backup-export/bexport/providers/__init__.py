@@ -6,6 +6,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from ..config import Config
@@ -47,3 +48,5 @@ class Result:
     metadata: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
     verification: dict[str, Any] = field(default_factory=dict)
+    # run only AFTER the export was published (best effort, logged): e.g. removing the provider's own copy of the backup. Never before: a failed publication must not lose the only copy.
+    after_publish: list[Callable[[], None]] = field(default_factory=list)

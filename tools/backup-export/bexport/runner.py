@@ -158,6 +158,11 @@ def run_source(cfg: Config, source_id: str, *, wait_for_slot: float = 1800.0) ->
                 ctx.stage(7, "Publishing the completed export")
                 publish.publish(staging, cfg.export_dir, PROVIDER_DIR[provider], source_id, export_id, m)
                 staging = None
+                for hook in res.after_publish:
+                    try:
+                        hook()
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("post-publication cleanup incomplete (the export itself is published): %s", type(e).__name__)
         state.update(cfg.state_dir, source_id, current_stage=None, last_status="success", last_success={"export_id": export_id, "at": completed.isoformat(), "bytes": sum(a["size_bytes"] for a in m["artifacts"])}, last_error=None)
         log.info("Export %s published for %s: %d bytes in %d artifact(s), %ds total. Backup generation AND publication are complete; Backup Center has not imported it yet", export_id, source_id, sum(a["size_bytes"] for a in m["artifacts"]), len(m["artifacts"]), int((now() - started).total_seconds()))
         return export_id

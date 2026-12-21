@@ -75,7 +75,7 @@ def render_config(server_id: str, *, postgresql: list[dict[str, Any]] | None = N
         dbs = p.get("databases")
         if not isinstance(dbs, list) or not dbs or any((not isinstance(x, str)) or not x or len(x) > 63 or DBNAME_BAD.search(x) for x in dbs):
             raise SetupError(f"{pid}: list the databases explicitly (non-empty names, no control characters)")
-        item: dict[str, Any] = {"id": pid, "enabled": True, "username": p.get("username") or "backup_user", "databases": dbs, "globals_backup": bool(p.get("globals_backup", True))}
+        item: dict[str, Any] = {"id": pid, "enabled": bool(p.get("enabled", True)), "username": p.get("username") or "backup_user", "databases": dbs, "globals_backup": bool(p.get("globals_backup", True))}
         if p.get("deployment", "docker-compose") == "docker":
             if not NAME_RE.match(str(p.get("container", ""))):
                 raise SetupError(f"{pid}: container name required")
@@ -96,14 +96,14 @@ def render_config(server_id: str, *, postgresql: list[dict[str, Any]] | None = N
         gid = _check_source_id(g.get("id"))
         if not NAME_RE.match(str(g.get("project", ""))) or not NAME_RE.match(str(g.get("service", ""))):
             raise SetupError(f"{gid}: Compose project and service required")
-        gls.append({"id": gid, "enabled": False, "deployment": "docker-compose", "project": g["project"], "service": g["service"], "config_files": ["/etc/gitlab/gitlab.rb"], "include_secrets": bool(g.get("include_secrets", False))})
+        gls.append({"id": gid, "enabled": bool(g.get("enabled", True)), "deployment": "docker-compose", "project": g["project"], "service": g["service"], "config_files": [x for x in (g.get("config_files") or ["/etc/gitlab/gitlab.rb"]) if isinstance(x, str) and x.startswith("/") and ".." not in x.split("/")], "include_secrets": bool(g.get("include_secrets", False))})
     fls = []
     for f in files or []:
         fid = _check_source_id(f.get("id"))
         path = str(f.get("path", ""))
         if not path.startswith("/") or ".." in path.split("/") or any(path == x or path.startswith(x + "/") for x in FORBIDDEN) or path.count("/") < 2:
             raise SetupError(f"{fid}: {path!r} is not an allowed backup source (an absolute path of the application's own files; system secrets and the Docker socket are refused)")
-        fls.append({"id": fid, "path": path, **({"sensitive": True} if f.get("sensitive") else {})})
+        fls.append({"id": fid, "enabled": bool(f.get("enabled", True)), "path": path, **({"sensitive": True} if f.get("sensitive") else {})})
     if pgs:
         cfg["postgresql"] = {"instances": pgs}
     if gls:

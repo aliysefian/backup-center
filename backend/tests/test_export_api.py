@@ -91,7 +91,8 @@ def test_proposed_configuration_is_valid_for_the_real_toolkit_and_refuses_unsafe
     cfg = bxconfig.parse(yaml.safe_load(text))  # the real production-side parser accepts it
     assert cfg.server_id == "prod-1" and [p.id for p in cfg.postgresql] == ["sport-db", "standalone-db"] and cfg.postgresql[0].databases == ["sport"]
     assert "password:" not in text.lower()  # credentials are only referenced by file name
-    assert cfg.gitlab[0].enabled is False  # GitLab needs a deliberate review before it is switched on
+    assert cfg.gitlab[0].enabled is True and all(f.enabled for f in cfg.files) and all(p.enabled for p in cfg.postgresql)  # what the wizard generates for immediate deployment says so explicitly; nothing is silently disabled
+    assert 'enabled: true' in text and text.count('enabled: true') == 4
     for bad in ({"files": [{"id": "x", "path": "/etc/shadow"}]}, {"files": [{"id": "x", "path": "/opt/../etc"}]}, {"files": [{"id": "x", "path": "/var"}]}, {"files": [{"id": "x", "path": "/run/docker.sock"}]},
                 {"postgresql": [{"id": "p", "project": "a", "service": "b", "databases": []}]}, {"postgresql": [{"id": "BAD ID", "project": "a", "service": "b", "databases": ["x"]}]},
                 {"postgresql": [{"id": "p", "project": "a b", "service": "b", "databases": ["x"]}]}, {"postgresql": [{"id": "p", "project": "a", "service": "b", "databases": ["x\ny"]}]},

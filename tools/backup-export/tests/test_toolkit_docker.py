@@ -275,3 +275,38 @@ def test_yaml_roundtrip_is_loadable(cfgdir):
     p = tmp / "c.yaml"
     p.write_text(yaml.safe_dump(raw))
     assert config.load(p).server_id == "prod-1"
+
+
+def test_gitlab_container_archive_is_removed_only_after_publication_and_stale_leftovers_are_cleaned(cfgdir, gitlab_stub, monkeypatch):
+    from bexport import publish
+
+    cfg, tmp, _, raw = cfgdir
+    raw["gitlab"] = {"instances": [{"id": "gitlab-production", "deployment": "docker-compose", "project": "gitlab", "service": "gitlab"}]}
+    cfg = config.parse(raw)
+    ls = lambda: docker("exec", gitlab_stub, "ls", "/var/opt/gitlab/backups")  # noqa: E731
+    # 1. publication fails: the in-container archive of THIS run is kept (it is the only copy once private staging is discarded)
+    real = publish.publish
+    monkeypatch.setattr(publish, "publish", lambda *a, **k: (_ for _ in ()).throw(ExportError("publish_permission", "simulated")))
+    with pytest.raises(ExportError):
+        runner.run_source(cfg, "gitlab-production", wait_for_slot=30)
+    kept = [x for x in ls().split() if x.endswith("_gitlab_backup.tar") and x[:1] == "2"]
+    assert len(kept) == 1, ls()
+    assert not list(cfg.staging_dir.iterdir())  # private staging is cleaned
+    monkeypatch.setattr(publish, "publish", real)
+    # 2. the next run: a toolkit-named archive older than a day is removed, GitLab's own backups and fresh archives are never touched
+    docker("exec", gitlab_stub, "sh", "-c", f"ago() {{ date -u -d @$(( $(date +%s) - $1 * 86400 )) '+%Y-%m-%d %H:%M:%S'; }}; touch -d \"$(ago 3)\" /var/opt/gitlab/backups/{kept[0]}; echo own > /var/opt/gitlab/backups/1700000000_2026_12_01_17.5.2_gitlab_backup.tar; touch -d \"$(ago 30)\" /var/opt/gitlab/backups/1700000000_2026_12_01_17.5.2_gitlab_backup.tar")
+    eid = runner.run_source(cfg, "gitlab-production", wait_for_slot=30)
+    left = ls()
+    assert kept[0] not in left and "1700000000_2026_12_01_17.5.2_gitlab_backup.tar" in left  # stale toolkit archive gone; GitLab's own backup (even 30 days old) untouched
+    assert eid not in left  # and after a SUCCESSFUL publication this run's own copy is removed too
+    assert (cfg.export_dir / "gitlab" / "gitlab-production" / eid / "manifest.json").is_file()
+
+
+def test_the_gitlab_configuration_archive_is_sensitive_when_it_holds_keys_or_secrets():
+    from bexport.providers.gitlab import sensitive_config
+
+    assert not sensitive_config(["/etc/gitlab/gitlab.rb"], False)
+    assert sensitive_config(["/etc/gitlab/gitlab.rb"], True)
+    assert sensitive_config(["/etc/gitlab/gitlab.rb", "/etc/gitlab/ssl"], False)  # TLS private keys
+    assert sensitive_config(["/etc/gitlab/ssh_host_ed25519_key"], False)
+    assert not sensitive_config(["/etc/gitlab/trusted-certs"], False)  # public CA certificates
