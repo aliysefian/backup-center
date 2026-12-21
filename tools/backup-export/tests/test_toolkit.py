@@ -40,7 +40,7 @@ def test_example_configuration_is_valid():
     (lambda d: d["postgresql"]["instances"][0].update(databases=[]), "non-empty"),
     (lambda d: d["postgresql"]["instances"][0].update(databases=["a\nb"]), "non-empty"),
     (lambda d: d["postgresql"]["instances"][0].update(credential_ref="../../etc/shadow"), "credential_ref"),
-    (lambda d: d["postgresql"]["instances"][0].update(password="x"), "unknown key"),  # noqa: S106
+    (lambda d: d["postgresql"]["instances"][0].update(password="x"), "unknown key"),
     (lambda d: d["postgresql"]["instances"][0].update(host="-oProxyCommand=x"), "host"),
     (lambda d: d["postgresql"]["instances"][1].update(id="sport-db"), "duplicate"),
     (lambda d: d["files"]["sources"][0].update(path="/etc/shadow"), "not an allowed"),
@@ -388,7 +388,7 @@ def test_generated_systemd_units_pass_systemd_analyze_verify(tmp_path):
     d.mkdir()
     for n, t in units.items():
         (d / n).write_text(t)
-    r = subprocess.run(["systemd-analyze", "verify", *[str(d / n) for n in units]], capture_output=True, text=True, timeout=60)  # noqa: S603, S607
+    r = subprocess.run(["systemd-analyze", "verify", *[str(d / n) for n in units]], capture_output=True, text=True, timeout=60)
     problems = [ln for ln in (r.stdout + r.stderr).splitlines() if ln and not any(x in ln for x in ("docker.service", "network-online", "Failed to load", "marked executable"))]
     assert not [ln for ln in problems if "OnCalendar" in ln or "Unknown key" in ln or "Invalid" in ln or "Unknown section" in ln], problems
 
@@ -401,12 +401,12 @@ def test_release_package_is_reproducible_and_verifiable(tmp_path):
     outs = []
     for i in (1, 2):
         out = tmp_path / f"d{i}"
-        r = subprocess.run(["bash", str(root / "release.sh"), str(out)], capture_output=True, text=True, timeout=120)  # noqa: S603, S607
+        r = subprocess.run(["bash", str(root / "release.sh"), str(out)], capture_output=True, text=True, timeout=120)
         assert r.returncode == 0, r.stderr
         outs.append(out)
     a, b = (next(o.glob("*.tar.gz")) for o in outs)
     assert hashlib.sha256(a.read_bytes()).hexdigest() == hashlib.sha256(b.read_bytes()).hexdigest()  # byte-identical: anyone can rebuild and compare
-    assert subprocess.run(["sha256sum", "-c", a.name + ".sha256"], cwd=a.parent, capture_output=True).returncode == 0  # noqa: S603, S607
+    assert subprocess.run(["sha256sum", "-c", a.name + ".sha256"], cwd=a.parent, capture_output=True).returncode == 0
     import tarfile
 
     names = tarfile.open(a).getnames()
@@ -462,14 +462,14 @@ def test_release_is_identical_wherever_the_output_goes_and_never_contains_itself
     try:
         sums = []
         for out in (inside, inside2, tmp_path / "outside"):
-            r = subprocess.run(["bash", str(root / "release.sh"), str(out)], capture_output=True, text=True, timeout=120, cwd=tmp_path)  # noqa: S603, S607
+            r = subprocess.run(["bash", str(root / "release.sh"), str(out)], capture_output=True, text=True, timeout=120, cwd=tmp_path)
             assert r.returncode == 0, r.stderr
             sums.append(hashlib.sha256(next(out.glob("*.tar.gz")).read_bytes()).hexdigest())
         assert len(set(sums)) == 1, sums  # inside the tree, in a second directory inside the tree, outside: all byte-identical
         import tarfile
 
         assert not any("dist" in n for n in tarfile.open(next(inside2.glob("*.tar.gz"))).getnames())
-        rel = subprocess.run(["bash", str(root / "release.sh"), "relative-out"], capture_output=True, text=True, timeout=120, cwd=tmp_path)  # noqa: S603, S607
+        rel = subprocess.run(["bash", str(root / "release.sh"), "relative-out"], capture_output=True, text=True, timeout=120, cwd=tmp_path)
         assert rel.returncode == 0 and (tmp_path / "relative-out").is_dir()  # a relative output directory is relative to where YOU run it
     finally:
         shutil.rmtree(inside, ignore_errors=True)
@@ -516,3 +516,143 @@ def test_a_cross_mount_rename_is_reported_with_the_fix_and_publishes_nothing(tmp
         publish.publish(st, exp, "postgresql", "src", st.name, manifest_for(st, arts, st.name))
     assert e.value.category == "publish_cross_mount" and "render-systemd" in str(e.value)
     assert not (exp / "postgresql" / "src" / st.name).exists()
+
+
+# ------------------------------------------------------------------------------------------------ enabled flag on every kind of source, disabled-source behaviour
+def test_every_source_kind_supports_enabled_and_a_disabled_one_is_reported_not_failed(tmp_path):
+    d = raw()
+    d["files"]["sources"][0]["enabled"] = False
+    d["postgresql"]["instances"][0]["enabled"] = False
+    c = config.parse(d)
+    assert c.files[0].enabled is False and c.postgresql[0].enabled is False and c.files[1].enabled is True
+    c2 = cfg_for(tmp_path, files={"sources": [{"id": "media", "enabled": False, "path": str(tmp_path / "app" / "m")}]}, postgresql={"instances": []}, gitlab={"instances": []})
+    with pytest.raises(ExportError) as e:
+        runner.run_source(c2, "media", wait_for_slot=1)
+    assert e.value.category == "disabled" and "enabled: false" in str(e.value) and "Nothing failed" in str(e.value)
+    assert state.load(c2.state_dir, "media").get("last_failure") is None  # a disabled source is not a failed source: nothing is recorded
+    from bexport import doctor
+
+    res = doctor._configuration(c2, None)
+    assert any(r.status == "WARN" and "DISABLED" in r.name for r in res) and not any(r.status == "FAIL" for r in res)
+
+
+def test_the_probe_creates_its_directories_with_the_export_tree_permissions_and_leaves_no_trace(tmp_path, monkeypatch):
+    """Regression: the probe (run by the doctor/installer) left default-umask directories in the export tree, visible to other local users."""
+    from bexport import perms, publish
+
+    applied: list[str] = []
+    real = perms.apply
+    monkeypatch.setattr(perms, "apply", lambda p, *, is_dir, name=perms.GROUP: (applied.append(str(p)), real(p, is_dir=is_dir, name=name))[1])
+    exp, stg = tmp_path / "sftp-root" / "exports", tmp_path / "staging"
+    res = publish.probe(exp, stg, "files", "media")
+    assert res["result"] == "atomic rename works"
+    assert str(exp / "files" / "media") in applied and str(exp / "files") in applied and str(exp) in applied
+    assert [p.name for p in (exp / "files" / "media").iterdir()] == [] and not list(stg.iterdir())  # no probe directory left behind, in either place
+    assert retention.list_exports(exp) == []  # and it is never an export
+
+
+def test_probe_reports_permission_problems_with_a_stable_code(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores permissions")
+    from bexport import publish
+
+    exp = tmp_path / "exports"
+    exp.mkdir()
+    exp.chmod(0o500)
+    try:
+        with pytest.raises(ExportError) as e:
+            publish.probe(exp, tmp_path / "staging", "files", "media")
+        assert e.value.category == "publish_permission"
+    finally:
+        exp.chmod(0o700)
+
+
+def test_concurrent_publication_of_the_same_export_id_has_one_winner_and_never_a_partial_export(tmp_path):
+    import threading
+
+    exp = tmp_path / "exports"
+    exp.mkdir()
+    results: list[str] = []
+    eid = "20261221T000000Z-aaaaaaaa"
+    stagings = []
+    for i in range(6):
+        st = tmp_path / "staging" / f"s{i}"
+        st.mkdir(parents=True, mode=0o700)
+        (st / "a.dump").write_bytes(b"x" * (1000 + i))
+        arts = [Artifact("a.dump", st / "a.dump", "database_dump")]
+        stagings.append((st, manifest_for(st, arts, eid)))
+    seen_partial: list[str] = []
+    stop = threading.Event()
+
+    def watcher():
+        while not stop.is_set():
+            d = exp / "files" / "src" / eid
+            if d.exists() and not (d / "manifest.json").exists():
+                seen_partial.append("directory visible without a manifest")
+
+    t = threading.Thread(target=watcher)
+    t.start()
+
+    def go(st, m):
+        try:
+            publish.publish(st, exp, "files", "src", eid, m)
+            results.append("ok")
+        except ExportError as e:
+            results.append(e.category)
+        except OSError:
+            results.append("oserror")
+
+    ths = [threading.Thread(target=go, args=a) for a in stagings]
+    [x.start() for x in ths]
+    [x.join() for x in ths]
+    stop.set()
+    t.join()
+    assert results.count("ok") == 1, results
+    assert set(results) <= {"ok", "publish_exists", "oserror"}
+    assert not seen_partial
+    final = exp / "files" / "src" / eid
+    assert sorted(p.name for p in final.iterdir()) == ["a.dump", "checksums.sha256", "manifest.json"]  # complete, one winner's files only
+
+
+def test_a_failed_run_leaves_no_staging_directory_and_no_export(tmp_path, monkeypatch):
+    from bexport import publish as pub
+
+    src = tmp_path / "app" / "m"
+    src.mkdir(parents=True)
+    (src / "a").write_text("x")
+    c = cfg_for(tmp_path, files={"sources": [{"id": "media", "path": str(src)}]}, postgresql={"instances": []}, gitlab={"instances": []})
+
+    def boom(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(pub.os, "rename", boom)
+    with pytest.raises(ExportError) as e:
+        runner.run_source(c, "media", wait_for_slot=1)
+    assert e.value.category in ("internal", "publish_probe_failed", "publish_permission")
+    assert not list(c.staging_dir.glob("2*")) and retention.list_exports(c.export_dir) == []  # no half export, and the private staging was cleaned
+
+
+def test_insufficient_space_is_refused_before_any_work_using_the_last_export_size(tmp_path):
+    src = tmp_path / "app" / "m"
+    src.mkdir(parents=True)
+    (src / "a").write_text("x")
+    c = cfg_for(tmp_path, files={"sources": [{"id": "media", "path": str(src)}]}, postgresql={"instances": []}, gitlab={"instances": []})
+    state.update(c.state_dir, "media", last_success={"export_id": "20261221T000000Z-aaaaaaaa", "at": "2026-12-21T00:00:00+00:00", "bytes": 10**15})
+    with pytest.raises(ExportError) as e:
+        runner.run_source(c, "media", wait_for_slot=1)
+    assert e.value.category == "low_disk" and "last export" in str(e.value)
+    assert not list(c.export_dir.glob("files/media/2*")) and not list(c.staging_dir.glob("2*"))
+
+
+def test_every_error_code_raised_in_the_code_is_in_the_registry():
+    import re as _re
+
+    from bexport import errors
+
+    root = Path(__file__).resolve().parents[1] / "bexport"
+    used = set()
+    for f in root.rglob("*.py"):
+        used |= set(_re.findall(r'ExportError\(\s*"([a-z_]+)"', f.read_text()))
+    assert used - {"timeout"} <= set(errors.CODES) | {"timeout"}, sorted(used - set(errors.CODES))
+    assert set(errors.CODES) >= used
+    assert all(errors.docs_url(c).endswith(f"section={c}") for c in errors.CODES)

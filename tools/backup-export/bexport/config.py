@@ -121,6 +121,7 @@ class FileSource:
     sensitive: bool
     schedule: Schedule
     excludes: list[str] = field(default_factory=list)
+    enabled: bool = True
 
 
 @dataclass
@@ -230,14 +231,14 @@ def parse(raw: dict[str, Any]) -> Config:
         gls.append(GitlabInstance(gid, bool(g.get("enabled", True)), _container(g, w), [_file_path(x, f"{w}.config_files") for x in g.get("config_files", [])], bool(g.get("include_secrets", False)), _schedule(g.get("schedule"), f"{w}.schedule"), [str(x) for x in g.get("skip", []) if re.match(r"^[a-z_]{1,32}\Z", str(x))]))  # fmt: skip
     for n, f in enumerate((raw.get("files") or {}).get("sources", []) if isinstance(raw.get("files") or {}, dict) else []):
         w = f"files.sources[{n}]"
-        _only(f, {"id", "path", "sensitive", "schedule", "excludes", "retention"}, w)
+        _only(f, {"id", "enabled", "path", "sensitive", "schedule", "excludes", "retention"}, w)
         fid = uniq(_id(f.get("id"), f"{w}.id"))
         if "retention" in f:
             src_ret[fid] = _retention(f["retention"], f"{w}.retention")
         ex = f.get("excludes", [])
         if not isinstance(ex, list) or any((not isinstance(x, str)) or CTRL.search(x) or x.startswith("/") or ".." in x.split("/") for x in ex):
             raise ConfigError(f"{w}.excludes: relative patterns without '..'")
-        fls.append(FileSource(fid, _file_path(f.get("path"), f"{w}.path"), bool(f.get("sensitive", False)), _schedule(f.get("schedule"), f"{w}.schedule"), list(ex)))
+        fls.append(FileSource(fid, _file_path(f.get("path"), f"{w}.path"), bool(f.get("sensitive", False)), _schedule(f.get("schedule"), f"{w}.schedule"), list(ex), bool(f.get("enabled", True))))
     enc = raw.get("encryption") or {}
     _only(enc, {"enabled", "age_recipients"}, "encryption")
     rec = list(enc.get("age_recipients", []))

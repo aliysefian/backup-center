@@ -11,6 +11,8 @@ from typing import Any
 from ..config import Config
 from ..manifest import Artifact
 
+STAGES = 7  # validate, preflight, resolve, run the backup, collect, manifest + checksums, publish
+
 
 @dataclass
 class Ctx:
@@ -19,10 +21,23 @@ class Ctx:
     staging: Path
     deadline: float  # time.monotonic() value after which the run is aborted
     log: logging.Logger
+    source_id: str = ""
     _t0: float = field(default_factory=time.monotonic)
 
     def remaining(self) -> float:
         return self.deadline - time.monotonic()
+
+    def stage(self, n: int, text: str) -> None:
+        """One line per stage: `[n/7] text (elapsed)`. No percentages: the providers cannot report real progress, so none is invented."""
+        from .. import state
+
+        el = int(time.monotonic() - self._t0)
+        self.log.info("[%d/%d] %s (elapsed %ds)", n, STAGES, text, el)
+        if self.source_id:
+            try:
+                state.update(self.cfg.state_dir, self.source_id, current_stage={"n": n, "of": STAGES})
+            except OSError:
+                pass
 
 
 @dataclass

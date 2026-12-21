@@ -23,6 +23,54 @@ def check_same_filesystem(a: Path, b: Path) -> None:
         raise ExportError("publish_cross_device", f"{a} and {b} are on different filesystems: atomic publication is impossible")
 
 
+def ensure_parents(export_root: Path, provider: str, source_id: str) -> Path:
+    """Creates exports/<provider>/<source> with the strict permissions of the export tree (never the default umask: the probe and the publication both use this)."""
+    parent = export_root / provider / source_id
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except PermissionError as e:
+        raise ExportError("publish_permission", f"cannot create {parent}: {e.strerror}") from e
+    for d in (export_root, export_root / provider, parent):
+        perms.apply(d, is_dir=True)
+    return parent
+
+
+def probe(export_root: Path, staging_root: Path, provider: str, source_id: str) -> dict[str, str]:
+    """Tests publication in the CURRENT execution environment, before an expensive backup: creates a tiny directory in private staging and renames it
+    into the export tree exactly as publish() will, then removes it. Comparing device ids is not enough (separate bind mounts, e.g. one systemd
+    ReadWritePaths entry each, share a device but still make rename(2) fail with EXDEV), so the real operation is attempted.
+    The probe directory is dot-prefixed and removed at once; an export listing never shows it."""
+    name = f".probe-{os.getpid()}-{os.urandom(4).hex()}"
+    try:
+        staging_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(staging_root, 0o700)
+        src = staging_root / name
+        src.mkdir(mode=0o700)
+    except PermissionError as e:
+        raise ExportError("publish_permission", f"cannot create files in private staging {staging_root}: {e.strerror}") from e
+    except OSError as e:
+        raise ExportError("publish_probe_failed", f"private staging {staging_root} is not usable: {e.strerror}") from e
+    parent = export_root / provider / source_id
+    dest = parent / name
+    try:
+        (src / "x").write_text("probe")
+        try:
+            ensure_parents(export_root, provider, source_id)
+            os.rename(src, dest)
+        except PermissionError as e:
+            raise ExportError("publish_permission", f"cannot publish into {parent}: {e.strerror}") from e
+        except OSError as e:
+            if e.errno == errno.EXDEV:
+                raise ExportError("publish_cross_mount", f"{staging_root} and {export_root} are different mounts in this environment (EXDEV): `backup-export render-systemd` makes one shared parent writable, then `systemctl daemon-reload`") from e
+            if e.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise ExportError("publish_permission", f"cannot publish into {parent}: {e.strerror}") from e
+            raise ExportError("publish_probe_failed", f"publication test failed: {e.strerror}") from e
+        return {"staging": str(staging_root), "exports": str(export_root), "result": "atomic rename works"}
+    finally:
+        shutil.rmtree(src, ignore_errors=True)
+        shutil.rmtree(dest, ignore_errors=True)
+
+
 def new_staging(staging_root: Path, export_id: str) -> Path:
     staging_root.mkdir(parents=True, exist_ok=True)
     os.chmod(staging_root, 0o700)
@@ -42,10 +90,7 @@ def _fsync_dir(p: Path) -> None:
 def publish(staging: Path, export_root: Path, provider: str, source_id: str, export_id: str, manifest: dict[str, Any]) -> Path:
     """Write manifest + checksums, normalise permissions, fsync, then rename into place. Never overwrites an existing export."""
     parent = export_root / provider / source_id
-    parent.mkdir(parents=True, exist_ok=True)
-    perms.apply(export_root, is_dir=True)
-    for d in (export_root / provider, parent):
-        perms.apply(d, is_dir=True)
+    ensure_parents(export_root, provider, source_id)
     dest = parent / export_id
     if dest.exists():
         raise ExportError("publish_exists", f"export {export_id} already exists: refusing to overwrite")

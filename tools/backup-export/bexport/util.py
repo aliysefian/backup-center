@@ -88,7 +88,7 @@ def run(argv: list[str], *, env: dict[str, str] | None = None, stdin_path: Path 
     stdin = open(stdin_path, "rb") if stdin_path else (subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL)  # noqa: SIM115
     out = open(stdout_path, "wb") if stdout_path else subprocess.PIPE  # noqa: SIM115
     try:
-        p = subprocess.Popen(argv, stdin=stdin, stdout=out, stderr=subprocess.PIPE, env=full_env, close_fds=True)  # noqa: S603
+        p = subprocess.Popen(argv, stdin=stdin, stdout=out, stderr=subprocess.PIPE, env=full_env, close_fds=True)
         try:
             so, se = p.communicate(input=input_bytes, timeout=timeout)
         except subprocess.TimeoutExpired:

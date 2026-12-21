@@ -23,7 +23,7 @@ WEIRD = "we'ird \\ db"
 
 
 def docker(*a: str, check: bool = True, stdin: str | None = None) -> str:
-    r = subprocess.run(["docker", *a], capture_output=True, text=True, input=stdin, timeout=180)  # noqa: S603, S607
+    r = subprocess.run(["docker", *a], capture_output=True, text=True, input=stdin, timeout=180)
     if check and r.returncode:
         raise RuntimeError(f"docker {' '.join(a[:3])}: {r.stderr[-300:]}")
     return r.stdout
@@ -39,9 +39,9 @@ def psql(ct: str, db: str, sql: str, user: str = "sport") -> str:
 
 def ready(ct: str) -> None:
     for _ in range(90):
-        if subprocess.run(["docker", "exec", ct, "pg_isready", "-U", "sport"], capture_output=True).returncode == 0:  # noqa: S603, S607
+        if subprocess.run(["docker", "exec", ct, "pg_isready", "-U", "sport"], capture_output=True).returncode == 0:
             time.sleep(1)
-            if subprocess.run(["docker", "exec", ct, "pg_isready", "-U", "sport"], capture_output=True).returncode == 0:  # noqa: S603, S607
+            if subprocess.run(["docker", "exec", ct, "pg_isready", "-U", "sport"], capture_output=True).returncode == 0:
                 return
         time.sleep(1)
     raise RuntimeError("postgres not ready")
@@ -56,7 +56,7 @@ def start_pg(project: str, service: str, user: str, pw: str, db: str) -> str:
 
 @pytest.fixture(scope="module")
 def stack():
-    if subprocess.run(["docker", "image", "inspect", PG], capture_output=True).returncode:  # noqa: S603, S607
+    if subprocess.run(["docker", "image", "inspect", PG], capture_output=True).returncode:
         pytest.skip(f"image {PG} not present")
     a = start_pg("sport-production", "postgres", "sport", "pw-sport-1", "sport_db")
     b = start_pg("task-manager", "postgres", "sport", "pw-tasks-1", "tasks")
@@ -74,7 +74,7 @@ def stack():
         psql(b, "tasks", "CREATE TABLE tasks(id serial, title text); INSERT INTO tasks(title) SELECT 'task'||g FROM generate_series(1,100) g;")
         yield {"a": a, "b": b}
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", a, b], capture_output=True)  # noqa: S603, S607
+        subprocess.run(["docker", "rm", "-f", "-v", a, b], capture_output=True)
 
 
 @pytest.fixture()
@@ -130,7 +130,7 @@ def test_scenario_a_two_compose_projects_many_databases_applications_stay_online
     assert m["metadata"]["postgresql_version"].startswith("16") and m["verification"]["restore_tested"] is False
     assert (cfg.export_dir / "postgresql" / "task-db" / e2 / "tasks.dump").stat().st_size > 0
     # standard tools verify the export: sha256sum -c
-    assert subprocess.run(["sha256sum", "-c", "checksums.sha256"], cwd=d1, capture_output=True).returncode == 0  # noqa: S603, S607
+    assert subprocess.run(["sha256sum", "-c", "checksums.sha256"], cwd=d1, capture_output=True).returncode == 0
     # the globals file has no role password hashes by default
     assert "role-pw-123" not in (d1 / "globals.sql").read_text() and "appuser" in (d1 / "globals.sql").read_text()
     # the password never appeared in any docker argv
@@ -142,10 +142,10 @@ def test_scenario_a_two_compose_projects_many_databases_applications_stay_online
         ready(r)
         for n, db in (("sport_db.dump", "sport_db"), ("second.dump", "second")):
             docker("exec", r, "createdb", "-U", "sport", db)
-            subprocess.run(f"docker exec -i {r} pg_restore -U sport -d {db} --no-owner --exit-on-error < {d1 / n}", shell=True, check=True, capture_output=True)  # noqa: S602
+            subprocess.run(f"docker exec -i {r} pg_restore -U sport -d {db} --no-owner --exit-on-error < {d1 / n}", shell=True, check=True, capture_output=True)
         assert int(psql(r, "second", "select count(*) from s")) == 50 and int(psql(r, "sport_db", "select count(*) from t")) >= 500
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", r], capture_output=True)  # noqa: S603, S607
+        subprocess.run(["docker", "rm", "-f", "-v", r], capture_output=True)
     assert not list(cfg.staging_dir.iterdir())  # private staging is empty after publication
 
 
@@ -220,7 +220,7 @@ tar -cf /var/opt/gitlab/backups/${ID}_gitlab_backup.tar backup_information.yml r
 
 @pytest.fixture()
 def gitlab_stub(tmp_path):
-    if subprocess.run(["docker", "image", "inspect", "alpine"], capture_output=True).returncode:  # noqa: S603, S607
+    if subprocess.run(["docker", "image", "inspect", "alpine"], capture_output=True).returncode:
         pytest.skip("alpine not present")
     name = f"bxit-gitlab-{uuid.uuid4().hex[:6]}"
     docker("run", "-d", "--name", name, "--label", "com.docker.compose.project=gitlab", "--label", "com.docker.compose.service=gitlab", "alpine", "sleep", "600")
@@ -231,7 +231,7 @@ def gitlab_stub(tmp_path):
                                          "&& echo OLD > /var/opt/gitlab/backups/1111111111_2020_01_01_old_gitlab_backup.tar")
         yield name
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)  # noqa: S603, S607
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def test_gitlab_export_uses_the_archive_of_this_run_only_and_handles_secrets_by_policy(cfgdir, gitlab_stub):

@@ -89,8 +89,10 @@ def artifact_name(db: str, index: int) -> str:
 def generate_instance(ctx: Ctx, p: PgInstance) -> Result:
     secret = read_credential(ctx.cfg.credentials_dir, p.credential_ref)
     env = {"PGPASSWORD": secret} if secret else {}
+    ctx.stage(3, f"Resolving the PostgreSQL container ({p.target.container or str(p.target.project) + '/' + str(p.target.service)})")
     ct = docker.resolve(p.target)
     first = p.databases[0]
+    ctx.stage(4, f"Running pg_dump for {len(p.databases)} database(s)")
     server = _psql(ctx, ct, p, first, "show server_version", env)
     rc, out, err = docker.exec_run(ct, ["pg_dump", "--version"], timeout=60, deadline=ctx.deadline)
     client = out.decode().strip()
@@ -125,6 +127,7 @@ def generate_instance(ctx: Ctx, p: PgInstance) -> Result:
         part.rename(final)
         arts.append(Artifact(name, final, "database_dump", meta={"database": db}))
         dbmeta.append({"name": db, "artifact": name, "size_bytes": int(size or 0), "extensions": [e for e in exts.split(",") if e]})
+    ctx.stage(5, "Collecting roles and recovery metadata" if p.globals_backup else "Collecting recovery metadata")
     if p.globals_backup:
         part = ctx.staging / "globals.sql.partial"
         cmd = ["pg_dumpall", "--globals-only", *_conn_args(p), "--dbname=" + conninfo(first)] + ([] if p.globals_role_passwords else ["--no-role-passwords"])

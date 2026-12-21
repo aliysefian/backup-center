@@ -21,7 +21,8 @@ SECRETS = "/etc/gitlab/gitlab-secrets.json"
 BACKUP_DIR = "/var/opt/gitlab/backups"
 
 
-def generate_instance(ctx: Ctx, g) -> Result:  # noqa: ANN001
+def generate_instance(ctx: Ctx, g) -> Result:
+    ctx.stage(3, "Resolving the GitLab container")
     ct = docker.resolve(g.target)
     rc, out, _ = docker.exec_run(ct, ["sh", "-c", "cat /opt/gitlab/version-manifest.txt 2>/dev/null | head -n 1; cat /opt/gitlab/embedded/service/gitlab-rails/VERSION 2>/dev/null"], timeout=60, deadline=ctx.deadline)
     lines = out.decode(errors="replace").splitlines()
@@ -31,7 +32,7 @@ def generate_instance(ctx: Ctx, g) -> Result:  # noqa: ANN001
     bid = ctx.export_id
     skip = ",".join(g.skip)
     cmd = ["gitlab-backup", "create", f"BACKUP={bid}", "STRATEGY=copy", "CRON=1"] + ([f"SKIP={skip}"] if skip else [])
-    ctx.log.info("gitlab-backup create BACKUP=%s", bid)
+    ctx.stage(4, f"Running GitLab native backup (gitlab-backup create BACKUP={bid}); GitLab prints no progress, this can take minutes to hours")
     rc, _, err = docker.exec_run(ct, cmd, timeout=ctx.remaining(), deadline=ctx.deadline)
     if rc != 0:
         raise ExportError("gitlab_backup_failed", "gitlab-backup create failed: " + err.strip().splitlines()[-1][:200] if err.strip() else "gitlab-backup create failed")
@@ -39,6 +40,7 @@ def generate_instance(ctx: Ctx, g) -> Result:  # noqa: ANN001
     rc, _, _ = docker.exec_run(ct, ["test", "-s", inner], timeout=60, deadline=ctx.deadline)
     if rc != 0:
         raise ExportError("artifact_missing", "gitlab-backup reported success but the archive for this execution does not exist")
+    ctx.stage(5, "Collecting the backup archive and the configuration files")
     final = ctx.staging / "gitlab-backup.tar"
     part = ctx.staging / "gitlab-backup.tar.partial"
     rc, _, err = docker.exec_run(ct, ["cat", inner], stdout_path=part, timeout=ctx.remaining(), deadline=ctx.deadline)

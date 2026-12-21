@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import VERSION, publish, retention, state
+from . import VERSION, errors, publish, retention, state
 from . import manifest as mf
 from .config import Config, FileSource, GitlabInstance, PgInstance
 from .providers import Ctx, Result
@@ -32,6 +32,7 @@ def locate(cfg: Config, source_id: str) -> tuple[str, PgInstance | GitlabInstanc
     raise ExportError("unknown_source", f"{source_id!r} is not configured")
 
 
+DEFAULT_CONFIG_HINT = "/etc/backup-export/config.yaml"
 PROVIDER_DIR = {"postgresql_logical": "postgresql", "gitlab": "gitlab", "files": "files"}
 
 
@@ -77,13 +78,20 @@ def _slot(cfg: Config, wait: float):
         time.sleep(3)
 
 
-def preflight(cfg: Config) -> dict:
+def preflight(cfg: Config, provider: str | None = None, source_id: str | None = None) -> dict:
+    """Cheap checks that must pass BEFORE any expensive work. The publication probe runs in the real environment of this process (inside the systemd
+    service when started by a timer), so a predictable failure at the very end of a long GitLab backup is found in the first second instead."""
     cfg.staging_dir.mkdir(parents=True, exist_ok=True)
     cfg.export_dir.mkdir(parents=True, exist_ok=True)
+    if provider and source_id:
+        publish.probe(cfg.export_dir, cfg.staging_dir, PROVIDER_DIR[provider], source_id)
     du = shutil.disk_usage(cfg.staging_dir)
     free_pct = du.free * 100 / du.total
     if free_pct < cfg.limits.min_free_disk_percent:
         raise ExportError("low_disk", f"only {free_pct:.0f}% free (limit {cfg.limits.min_free_disk_percent}%)")
+    last = ((state.load(cfg.state_dir, source_id).get("last_success") or {}).get("bytes") or 0) if source_id else 0
+    if last and du.free < last * 1.2:
+        raise ExportError("low_disk", f"{du.free // 2**20} MiB free but the last export was {last // 2**20} MiB (needs about 1.2x as much room in private staging)")
     staged = sum(retention.dir_size(d) for d in cfg.staging_dir.iterdir() if d.is_dir())
     if staged > cfg.limits.max_staging_bytes:
         raise ExportError("staging_full", "private staging exceeds max_staging_bytes")
@@ -115,7 +123,7 @@ def run_source(cfg: Config, source_id: str, *, wait_for_slot: float = 1800.0) ->
     """Returns the export id. Raises ExportError (state is recorded either way)."""
     provider, src = locate(cfg, source_id)
     if not getattr(src, "enabled", True):
-        raise ExportError("disabled", f"{source_id} is disabled in the local configuration")
+        raise ExportError("disabled", f"{source_id} is disabled in the local configuration (`enabled: false` in {DEFAULT_CONFIG_HINT}): set `enabled: true`, run `backup-export validate-config`, then run it again. Nothing failed: nothing was attempted")
     started = now()
     state.update(cfg.state_dir, source_id, last_start=started.isoformat(), last_status="running")
     export_id = new_export_id()
@@ -123,10 +131,13 @@ def run_source(cfg: Config, source_id: str, *, wait_for_slot: float = 1800.0) ->
     try:
         with _flock(cfg.state_dir / "locks" / f"source-{source_id}.lock"):
             with _slot(cfg, wait_for_slot):
-                disk = preflight(cfg)
                 deadline = time.monotonic() + cfg.limits.max_execution_minutes * 60
+                ctx = Ctx(cfg, export_id, cfg.staging_dir, deadline, log, source_id=source_id)
+                ctx.stage(1, f"Validating source configuration ({source_id}, {provider}, enabled)")
+                ctx.stage(2, "Checking disk space and publication compatibility")
+                disk = preflight(cfg, provider, source_id)
                 staging = publish.new_staging(cfg.staging_dir, export_id)
-                ctx = Ctx(cfg, export_id, staging, deadline, log)
+                ctx.staging = staging
                 if provider == "postgresql_logical":
                     from .providers import postgresql
 
@@ -140,17 +151,19 @@ def run_source(cfg: Config, source_id: str, *, wait_for_slot: float = 1800.0) ->
 
                     res = files.generate_source(ctx, src)  # type: ignore[arg-type]
                 enc = _encrypt(cfg, ctx, res)
+                ctx.stage(6, "Generating manifest and checksums")
                 completed = now()
                 m = mf.build(export_id=export_id, server_id=cfg.server_id, source_id=source_id, provider=provider, started=started, completed=completed, consistency=res.consistency,
                              artifacts=res.artifacts, metadata={**res.metadata, "toolkit_version": VERSION, "disk_free_percent_at_start": disk["free_percent"]}, warnings=res.warnings, verification=res.verification, encryption=enc)  # fmt: skip
+                ctx.stage(7, "Publishing the completed export")
                 publish.publish(staging, cfg.export_dir, PROVIDER_DIR[provider], source_id, export_id, m)
                 staging = None
-        state.update(cfg.state_dir, source_id, last_status="success", last_success={"export_id": export_id, "at": completed.isoformat(), "bytes": sum(a["size_bytes"] for a in m["artifacts"])}, last_error=None)
-        log.info("published %s/%s", source_id, export_id)
+        state.update(cfg.state_dir, source_id, current_stage=None, last_status="success", last_success={"export_id": export_id, "at": completed.isoformat(), "bytes": sum(a["size_bytes"] for a in m["artifacts"])}, last_error=None)
+        log.info("Export %s published for %s: %d bytes in %d artifact(s), %ds total. Backup generation AND publication are complete; Backup Center has not imported it yet", export_id, source_id, sum(a["size_bytes"] for a in m["artifacts"]), len(m["artifacts"]), int((now() - started).total_seconds()))
         return export_id
     except ExportError as e:
-        state.update(cfg.state_dir, source_id, last_status="failed", last_failure={"category": e.category, "at": now().isoformat()}, last_error=str(e)[:300])
-        log.error("%s failed: %s: %s", source_id, e.category, e)
+        state.update(cfg.state_dir, source_id, current_stage=None, last_status="failed", last_failure={"category": e.category, "at": now().isoformat()}, last_error=str(e)[:300])
+        log.error("%s failed: %s: %s | %s", source_id, e.category, e, errors.describe(e.category))
         raise
     except Exception as e:
         state.update(cfg.state_dir, source_id, last_status="failed", last_failure={"category": "internal", "at": now().isoformat()}, last_error=type(e).__name__)

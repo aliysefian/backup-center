@@ -33,7 +33,7 @@ retention: {minimum_age_hours: 72, keep_last_successful: 3}
 
 
 def sh(*a: str, check: bool = True, timeout: int = 300, stdin: str | None = None) -> subprocess.CompletedProcess:
-    r = subprocess.run(list(a), capture_output=True, text=True, timeout=timeout, input=stdin)  # noqa: S603
+    r = subprocess.run(list(a), capture_output=True, text=True, timeout=timeout, input=stdin)
     if check and r.returncode:
         raise RuntimeError(f"{' '.join(a[:6])}: {(r.stdout + r.stderr)[-600:]}")
     return r
@@ -47,7 +47,7 @@ def dx(ct: str, script: str, check: bool = True) -> subprocess.CompletedProcess:
 def box(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("sec")
     if sh("docker", "image", "inspect", IMAGE, check=False).returncode:
-        sh("docker", "build", "-q", "-t", IMAGE, "-", timeout=900, stdin=DOCKERFILE) if False else subprocess.run(["docker", "build", "-q", "-t", IMAGE, "-"], input=DOCKERFILE, text=True, capture_output=True, check=True, timeout=900)  # noqa: S603, S607
+        sh("docker", "build", "-q", "-t", IMAGE, "-", timeout=900, stdin=DOCKERFILE) if False else subprocess.run(["docker", "build", "-q", "-t", IMAGE, "-"], input=DOCKERFILE, text=True, capture_output=True, check=True, timeout=900)
     name = f"bxit-sec-{uuid.uuid4().hex[:6]}"
     sh("docker", "run", "-d", "--name", name, IMAGE, "sleep", "3600")
     try:
@@ -80,7 +80,7 @@ def box(tmp_path_factory):
             time.sleep(1)
         yield {"ct": name, "ip": ip, "key": key, "akey": akey, "kh": kh, "eid": eid, "tmp": tmp}
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)  # noqa: S603, S607
+        subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def opts(b, port: int = 22, key: str = "key") -> list[str]:
@@ -89,7 +89,7 @@ def opts(b, port: int = 22, key: str = "key") -> list[str]:
 
 
 def sftp(b, commands: str, port: int = 22) -> subprocess.CompletedProcess:
-    return subprocess.run(["sftp", "-q", *opts(b, port), "-b", "-", f"backup-export@{b['ip']}"], input=commands, capture_output=True, text=True, timeout=60)  # noqa: S603, S607
+    return subprocess.run(["sftp", "-q", *opts(b, port), "-b", "-", f"backup-export@{b['ip']}"], input=commands, capture_output=True, text=True, timeout=60)
 
 
 def tree_digest(b) -> str:
@@ -98,7 +98,7 @@ def tree_digest(b) -> str:
 
 def ssh(b, *flags: str, cmd: str | None = None, port: int = 22, user: str = "backup-export", key: str = "key") -> subprocess.CompletedProcess:
     """flags go BEFORE the host, the remote command AFTER it (a command placed before the host would be taken for the host name)."""
-    return subprocess.run(["ssh", *opts(b, port, key), *flags, f"{user}@{b['ip']}", *([cmd] if cmd else [])], capture_output=True, text=True, timeout=60)  # noqa: S603, S607
+    return subprocess.run(["ssh", *opts(b, port, key), *flags, f"{user}@{b['ip']}", *([cmd] if cmd else [])], capture_output=True, text=True, timeout=60)
 
 
 def test_installer_result_is_verified_by_the_doctor_on_the_host(box):
@@ -175,7 +175,7 @@ def test_local_and_dynamic_forwarding_carry_no_traffic(box, flag):
     """`ssh -L` opens the listener locally; what matters is that the SERVER refuses to open the onward connection (sshd's own port answers with a banner if it did)."""
     import socket
 
-    p = subprocess.Popen(["ssh", *opts(box), "-N", *flag, f"backup-export@{box['ip']}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603, S607
+    p = subprocess.Popen(["ssh", *opts(box), "-N", *flag, f"backup-export@{box['ip']}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         port = int(flag[1].split(":")[0])
         data = b""
@@ -268,7 +268,7 @@ def test_a_different_host_key_is_refused(box, tmp_path):
     bad.write_text(sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "fake"), check=False) and "")
     pub = (tmp_path / "fake.pub").read_text().split()
     bad.write_text(f"{box['ip']} {pub[0]} {pub[1]}\n")
-    r = subprocess.run(["sftp", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={bad}", "-o", "GlobalKnownHostsFile=/dev/null", "-i", str(box["key"]), "-b", "-", f"backup-export@{box['ip']}"],  # noqa: S603, S607
+    r = subprocess.run(["sftp", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={bad}", "-o", "GlobalKnownHostsFile=/dev/null", "-i", str(box["key"]), "-b", "-", f"backup-export@{box['ip']}"],
                        input="ls /exports\n", capture_output=True, text=True, timeout=30)
     assert r.returncode != 0 and "host key verification failed" in r.stderr.lower()
 
